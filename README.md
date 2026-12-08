@@ -1,3 +1,4 @@
+
 <p align="center"><img src="assets/app.png" width="96" alt="Codex Quota Bar" /></p>
 
 # Codex Quota Bar

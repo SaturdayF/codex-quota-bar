@@ -203,6 +203,9 @@ struct SettingsWindow {
     json sharedUsage, sharedRows;
     uint64_t usageHubRevision = UINT64_MAX;
     int sharedPeriod = 0;
+    int sharedRange = 30;
+    int64_t sharedChartDay = 0;
+    std::map<int64_t, int64_t> sharedHeat;
     void syncUsageSources(bool force = false);
     void prepareSharedUsage();
     void drawSharedUsage(Graphics &g, const GlassPalette &colors);

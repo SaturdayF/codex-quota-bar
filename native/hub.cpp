@@ -104,13 +104,30 @@ std::wstring explain(const std::string &what){
 }
 }
 void validateHubSettings(const HubSettings &s,const std::string &secret,bool fixture){
- if(s.mode<0||s.mode>2||s.port<0||s.port>65535||(!fixture&&s.port==0)||!validId(s.deviceId))throw std::runtime_error("Invalid Hub configuration");
+ if(s.mode<0||s.mode>2||s.port<0||s.port>65535||(!fixture&&s.port==0)||!validId(s.deviceId)||s.deviceName.size()>240)throw std::runtime_error("Invalid Hub configuration");
  if(s.mode&&(secret.size()<16||secret.size()>256||!std::all_of(secret.begin(),secret.end(),[](unsigned char c){return c>=33&&c<=126;})))throw std::runtime_error("Invalid Hub shared secret");
  if(s.mode==1){auto url=wide(s.url);URL_COMPONENTS u{};u.dwStructSize=sizeof(u);u.dwHostNameLength=u.dwUrlPathLength=u.dwExtraInfoLength=u.dwUserNameLength=u.dwPasswordLength=DWORD(-1);
  if(s.url.size()>2048||!WinHttpCrackUrl(url.c_str(),0,0,&u)||!u.dwHostNameLength||u.dwUserNameLength||u.dwPasswordLength||u.dwExtraInfoLength||u.dwUrlPathLength>1||(u.nScheme!=INTERNET_SCHEME_HTTP&&u.nScheme!=INTERNET_SCHEME_HTTPS))throw std::runtime_error("Hub URL must be an HTTP(S) origin");}
 }
-HubSettings HubSettings::load(){HubSettings s;auto j=read(dataDirectory()/L"hub-settings.json",16384);if(j.is_object()){s.mode=j.value("mode",0);s.port=j.value("port",17321);s.url=j.value("url",std::string());s.deviceId=j.value("deviceId",std::string());}if(!validId(s.deviceId))s.deviceId="quota-"+newHubSecret().substr(0,24);if(s.mode<0||s.mode>2)s.mode=0;return s;}
-void HubSettings::save()const{if(mode<0||mode>2||port<1||port>65535||!validId(deviceId)||url.size()>2048)throw std::runtime_error("Invalid Hub settings");saveAnalyticsJson(dataDirectory()/L"hub-settings.json",{{"mode",mode},{"port",port},{"url",url},{"deviceId",deviceId}});}
+HubSettings HubSettings::load(){
+ HubSettings s;
+ auto j=read(dataDirectory()/L"hub-settings.json",16384);
+ if(j.is_object()){
+  s.mode=j.value("mode",0);s.port=j.value("port",17321);
+  s.url=j.value("url",std::string());s.deviceId=j.value("deviceId",std::string());
+  auto name=j.find("deviceName");
+  if(name!=j.end()&&name->is_string()&&name->get_ref<const std::string &>().size()<=240)
+   s.deviceName=name->get<std::string>();
+ }
+ if(!validId(s.deviceId))s.deviceId="quota-"+newHubSecret().substr(0,24);
+ if(s.mode<0||s.mode>2)s.mode=0;
+ return s;
+}
+void HubSettings::save()const{
+ if(mode<0||mode>2||port<1||port>65535||!validId(deviceId)||url.size()>2048||deviceName.size()>240)
+  throw std::runtime_error("Invalid Hub settings");
+ saveAnalyticsJson(dataDirectory()/L"hub-settings.json",{{"mode",mode},{"port",port},{"url",url},{"deviceId",deviceId},{"deviceName",deviceName}});
+}
 std::string hubSecret(){PCREDENTIALW c=nullptr;if(!CredReadW(L"CodexQuotaBar.SyncHub.Secret",CRED_TYPE_GENERIC,0,&c))return {};std::string s(reinterpret_cast<char *>(c->CredentialBlob),c->CredentialBlobSize);SecureZeroMemory(c->CredentialBlob,c->CredentialBlobSize);CredFree(c);return s;}
 void saveHubSecret(const std::string &s){if(s.size()<16||s.size()>256||s.find_first_of("\r\n")!=std::string::npos)throw std::runtime_error("Hub secret needs 16-256 characters");CREDENTIALW c{};c.Type=CRED_TYPE_GENERIC;c.TargetName=const_cast<wchar_t *>(L"CodexQuotaBar.SyncHub.Secret");c.UserName=const_cast<wchar_t *>(L"Hub");c.Persist=CRED_PERSIST_LOCAL_MACHINE;c.CredentialBlobSize=DWORD(s.size());c.CredentialBlob=reinterpret_cast<BYTE *>(const_cast<char *>(s.data()));if(!CredWriteW(&c,0))throw std::runtime_error("Cannot save Hub secret");}
 std::string newHubSecret(){HCRYPTPROV p=0;if(!CryptAcquireContextW(&p,nullptr,nullptr,PROV_RSA_AES,CRYPT_VERIFYCONTEXT))throw std::runtime_error("Random generator unavailable");BYTE b[24];bool ok=CryptGenRandom(p,sizeof(b),b);CryptReleaseContext(p,0);if(!ok)throw std::runtime_error("Random generator unavailable");const char *h="0123456789abcdef";std::string s;for(BYTE v:b){s+=h[v>>4];s+=h[v&15];}return s;}
@@ -233,9 +250,11 @@ UsageReport hubRetainUsage(const UsageReport &report,const fs::path &archive){
  for(auto i=rows.begin();i!=rows.end();++i){auto v=*i;UsageEntry e;e.session=json::parse(i.key()).at(0).get<std::string>();e.at=v.at(0);auto t=v.at(1);e.tokens={t.at(0),t.at(1),t.at(2),t.at(3),t.at(4)};e.model=v.at(2);e.tier=v.at(3);if(!e.tokens.valid())throw std::runtime_error("Invalid Hub archive counters");e.cost=v.size()>4?v.at(4).get<double>():0;e.priced=v.size()>5&&v.at(5).get<bool>();if(v.size()>6&&v[6].is_string())e.project=v[6];if(!std::isfinite(e.cost)||e.cost<0)throw std::runtime_error("Invalid Hub archive cost");result.entries.push_back(e);}
  return result;
 }
-json hubLocalSnapshot(const UsageReport &report,const State &state,const std::string &id){
+json hubLocalSnapshot(const UsageReport &report,const State &state,const std::string &id,const std::string &deviceName){
  json r={{"deviceId",id},{"hostname",id},{"platform","win32-x64"},{"osName","Windows"},{"agentVersion",VersionUtf8},{"agentRuntime","codex-quota-bar"},{"updatedAt",stamp()},{"trackedClients",{"codex"}},{"projectsEnabled",false},{"historyAvailable",false},{"allTimeTokensUnavailable",true}};
- wchar_t computer[256];DWORD computerLength=256;if(GetComputerNameW(computer,&computerLength))r["hostname"]=utf8(std::wstring(computer,computerLength));
+ wchar_t computer[256];DWORD computerLength=256;
+ if(!deviceName.empty())r["hostname"]=deviceName;
+ else if(GetComputerNameW(computer,&computerLength))r["hostname"]=utf8(std::wstring(computer,computerLength));
  std::map<std::string,json> daily,monthly;
  for(const auto &e:report.entries){auto date=utf8(usageDate(e.at,true));std::replace(date.begin(),date.end(),'/','-');auto &d=daily[date];if(!d.is_object())d={{"date",date},{"tokens",0LL},{"cost",0.0},{"cacheReadTokens",0LL},{"cacheWriteTokens",0LL},{"outputTokens",0LL},{"unclassifiedTokens",0},{"tokenComponentsAvailable",true},{"unpricedTokens",0LL}};d["tokens"]=d["tokens"].get<int64_t>()+e.tokens.total();d["cost"]=d["cost"].get<double>()+e.cost;d["cacheReadTokens"]=d["cacheReadTokens"].get<int64_t>()+e.tokens.cached;d["cacheWriteTokens"]=d["cacheWriteTokens"].get<int64_t>()+e.tokens.written;d["outputTokens"]=d["outputTokens"].get<int64_t>()+e.tokens.output;if(!e.priced)d["unpricedTokens"]=d["unpricedTokens"].get<int64_t>()+e.tokens.total();
  json part={{"tokens",e.tokens.total()},{"cost",e.cost},{"cacheReadTokens",e.tokens.cached},{"cacheWriteTokens",e.tokens.written},{"outputTokens",e.tokens.output},{"unclassifiedTokens",0},{"unpricedTokens",e.priced?0:e.tokens.total()}};
@@ -367,7 +386,7 @@ struct HubRuntime::Impl {
  void collect(){while(!stopping){try{
   UsageScanOptions options;options.cache=directory/L"hub-scan-cache.json";
   auto report=scanCodexUsage(options,stopping);if(stopping)break;
-  if(!report.pending){auto retained=hubRetainUsage(report,directory/L"hub-local-history.json");State state;{std::lock_guard<std::mutex>g(lock);state=latestState;}upload(hubLocalSnapshot(retained,state,settings.deviceId));}
+  if(!report.pending){auto retained=hubRetainUsage(report,directory/L"hub-local-history.json");State state;{std::lock_guard<std::mutex>g(lock);state=latestState;}upload(hubLocalSnapshot(retained,state,settings.deviceId,settings.deviceName));}
  }catch(const std::exception &e){setMessage(L"上传失败："+explain(e.what())+L"；远端读取继续");}catch(...){setMessage(L"本机采集失败；远端读取继续");}
   for(int n=0;n<100&&!stopping;++n)Sleep(100);
  }}

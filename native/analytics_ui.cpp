@@ -16,7 +16,9 @@ std::wstring exactTokens(int64_t count){auto value=std::to_wstring(count);for(in
 void usageTip(Graphics &g,RectF rect,const std::wstring &text,const GlassPalette &colors){
     drawUiText(g,text,RectF(rect.X+9,rect.Y+3,rect.Width-18,rect.Height-6),11,colors.ink,false,true);
 }
-void smoothLine(Graphics &g,const std::vector<PointF> &samples,Color color,float width=2.2f) {
+} // namespace
+
+void smoothLine(Graphics &g,const std::vector<PointF> &samples,Color color,float width) {
     std::vector<PointF> points;
     for(const auto &p:samples){if(points.empty()||p.X>points.back().X)points.push_back(p);else if(p.X==points.back().X)points.back()=p;}
     if(points.empty())return;
@@ -36,6 +38,7 @@ void smoothLine(Graphics &g,const std::vector<PointF> &samples,Color color,float
     }
     Pen pen(color,width);pen.SetStartCap(LineCapRound);pen.SetEndCap(LineCapRound);g.DrawPath(&pen,&path);
 }
+namespace {
 std::wstring windowValue(const WindowQuota &q) {
     if(!q.minutes)return L"--";std::wostringstream s;s<<std::fixed<<std::setprecision(0)<<q.remaining<<L"%";return s.str();
 }
@@ -70,7 +73,18 @@ void UsageView::prepare(const UsageReport &report) {
 
 int usageRowsEnd(const UsageView &v){size_t first=std::min(v.groups.size(),size_t(std::max(0,v.groupPage))*5);size_t shown=std::min<size_t>(5,v.groups.size()-first);return shown?802+int(shown)*57:890;}
 int usagePageHeight(const UsageView &v,const UsageReport &r){return usageRowsEnd(v)+(v.groups.size()>5?48:0)+(r.partial||!r.error.empty()||v.total.unpriced?62:0)+86;}
-bool quotaCardHover(QuotaCardView &v,float x,float y){int day=-1;for(const auto &hit:v.hits)if(hit.action==6&&hit.rect.Contains(x,y)){day=int(hit.value);break;}if(day==v.hoveredDay)return false;v.hoveredDay=day;return true;}
+bool quotaCardHover(QuotaCardView &view,float x,float y) {
+    int day=-1, option=-1;
+    for(const auto &hit:view.hits)if(hit.rect.Contains(x,y)){
+        if(hit.action==6)day=int(hit.value);
+        if(hit.action==8)option=int(hit.value);
+        break;
+    }
+    bool changed=day!=view.hoveredDay||option!=view.hoveredOption;
+    view.hoveredDay=day;
+    view.hoveredOption=option;
+    return changed;
+}
 void SettingsWindow::startUsageScan() {
     if(usageTask.valid())return;
     if(simulatedGlass){usageReport=demoUsageReport(utcNow());usageView.dirty=true;return;}
@@ -93,7 +107,7 @@ void SettingsWindow::pollUsageScan() {
     if(page==4&&!closing&&!usageTask.valid()&&usageNextScan&&GetTickCount64()>=usageNextScan)startUsageScan();
 }
 void SettingsWindow::usageCommand(int id) {
-    if(id==UsageSource){auto index=SendDlgItemMessageW(content,UsageSource,CB_GETCURSEL,0,0);if(index>=0&&size_t(index)<usageSources.size())usageSource=usageSources[size_t(index)];usageView.groupPage=0;usageView.hovered=-1;syncUsageSources(true);layout();InvalidateRect(content,nullptr,FALSE);return;}
+    if(id==UsageSource){auto index=SendDlgItemMessageW(content,UsageSource,CB_GETCURSEL,0,0);if(index>=0&&size_t(index)<usageSources.size())usageSource=usageSources[size_t(index)];usageView.groupPage=0;usageView.hovered=-1;sharedChartDay=0;syncUsageSources(true);layout();InvalidateRect(content,nullptr,FALSE);return;}
     if(!usageSource.empty()){sharedUsageCommand(id);return;}
     if(id==UsageExport||id==UsageImport){
         wchar_t file[32768]=L"Codex用量备份.csv";OPENFILENAMEW dialog{sizeof(dialog)};dialog.hwndOwner=window;dialog.lpstrFilter=L"Codex 数据备份 (*.csv)\0*.csv\0\0";dialog.lpstrFile=file;dialog.nMaxFile=32768;dialog.lpstrDefExt=L"csv";dialog.Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|(id==UsageExport?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
@@ -211,27 +225,7 @@ void SettingsWindow::drawUsage(Graphics &g,const GlassPalette &c) {
         usageTip(g,RectF(std::clamp(x-160,plot.X,plot.GetRight()-320),plot.Y+4,320,30),bin.label+L" · "+(known?exactTokens(bin.total.tokens.total())+L" Token":L"未覆盖记录"),c);
     }
     drawUiText(g,inspected,RectF(43,480,w-43,22),11,c.secondary);
-    divider(g,c,516,w);drawHeading(g,L"Token 活跃度",RectF(0,528,200,27),16,c.ink);drawUiText(g,L"过去一年 · 本地记录",RectF(w-200,530,200,24),11,c.secondary,false,true);
-    constexpr int weeks=53;float gap=3,cw=std::max(3.f,(w-28-gap*(weeks-1))/weeks),ch=std::min(10.f,cw);float heatY=586;
-    time_t at=today;tm tmNow{};localtime_s(&tmNow,&at);int weekday=(tmNow.tm_wday+6)%7;
-    auto first=shiftLocalDay(today,-weekday-52*7);int64_t maxHeat=1;for(const auto &h:usageView.heat)maxHeat=std::max(maxHeat,h.second);
-    int lastMonth=-1;
-    for(int week=0;week<weeks;++week){auto monday=shiftLocalDay(first,week*7);time_t m=monday;tm date{};localtime_s(&date,&m);
-        if(date.tm_mon!=lastMonth){if(week<weeks-2)drawUiText(g,std::to_wstring(date.tm_mon+1)+L"月",RectF(28+week*(cw+gap),564,42,18),10.5f,c.secondary);lastMonth=date.tm_mon;}
-        for(int d=0;d<7;++d){auto day=shiftLocalDay(monday,d);if(day>today)continue;RectF cell(28+week*(cw+gap),heatY+d*(ch+gap),cw,ch);
-            auto found=usageView.heat.find(day);int64_t count=found==usageView.heat.end()?0:found->second;
-            bool known=usageView.coverageStart&&day>=usageView.coverageStart&&(!usageReport.partial||count>0);
-            Color fill=c.hover;if(count>0){int alpha=55+int(200*std::sqrt(double(count)/maxHeat));fill=Color(BYTE(alpha),green.GetR(),green.GetG(),green.GetB());}
-            fillRound(g,cell,1.5f,fill);
-            if(!known){Pen slash(c.border,1);g.DrawLine(&slash,cell.X,cell.GetBottom(),cell.GetRight(),cell.Y);}
-            else usageView.hits.push_back({cell,21,day,{}});
-            if(day==usageView.selectedDay){Pen focus(blue,1.6f);g.DrawRectangle(&focus,cell);}
-        }
-    }
-    for(int d:{0,2,4})drawUiText(g,d==0?L"一":d==2?L"三":L"五",RectF(0,heatY+d*(ch+gap)-4,20,20),10.5f,c.secondary);
-    float heatEnd=heatY+7*(ch+gap);
-    auto heatNote=usageView.selectedDay?usageDate(usageView.selectedDay)+L" · "+compactTokens(usageView.heat[usageView.selectedDay])+L" Token":L"点击日期查看当日统计；斜线表示未覆盖。";
-    drawUiText(g,heatNote,RectF(0,heatEnd+7,w,24),11,c.secondary);
+    paintUsageHeatmap(g,c,green,blue,usageView,usageView.heat,today,usageView.coverageStart,usageReport.partial,usageView.selectedDay,w,516,false);
     divider(g,c,710,w);
     float rowY=802;
     auto groupLabel=!usageView.project.empty()?projectName(usageView.project)+L" · 会话":usageView.group==0?L"模型":usageView.group==1?L"项目":usageView.group==2?L"会话":L"账户归属";
@@ -260,6 +254,30 @@ void SettingsWindow::drawUsage(Graphics &g,const GlassPalette &c) {
 
 }
 
+void paintUsageHeatmap(Graphics &g, const GlassPalette &c, Color green, Color blue, UsageView &view, const std::map<int64_t, int64_t> &days, int64_t today, int64_t coverageStart, bool partial, int64_t selected, float w, float top, bool shared) {
+    divider(g,c,top,w);drawHeading(g,L"Token 活跃度",RectF(0,top+12,200,27),16,c.ink);drawUiText(g,shared?L"过去一年 · 同步记录":L"过去一年 · 本地记录",RectF(w-200,top+14,200,24),11,c.secondary,false,true);
+    constexpr int weeks=53;float gap=3,cw=std::max(3.f,(w-28-gap*(weeks-1))/weeks),ch=std::min(10.f,cw);float heatY=top+70;
+    time_t at=today;tm tmNow{};localtime_s(&tmNow,&at);int weekday=(tmNow.tm_wday+6)%7;
+    auto first=shiftLocalDay(today,-weekday-52*7);int64_t maxHeat=1;for(const auto &h:days)maxHeat=std::max(maxHeat,h.second);
+    int lastMonth=-1;
+    for(int week=0;week<weeks;++week){auto monday=shiftLocalDay(first,week*7);time_t m=monday;tm date{};localtime_s(&date,&m);
+        if(date.tm_mon!=lastMonth){if(week<weeks-2)drawUiText(g,std::to_wstring(date.tm_mon+1)+L"月",RectF(28+week*(cw+gap),top+48,42,18),10.5f,c.secondary);lastMonth=date.tm_mon;}
+        for(int d=0;d<7;++d){auto day=shiftLocalDay(monday,d);if(day>today)continue;RectF cell(28+week*(cw+gap),heatY+d*(ch+gap),cw,ch);
+            auto found=days.find(day);int64_t count=found==days.end()?0:found->second;
+            bool known=shared?found!=days.end():coverageStart&&day>=coverageStart&&(!partial||count>0);
+            Color fill=c.hover;if(count>0){int alpha=55+int(200*std::sqrt(double(count)/maxHeat));fill=Color(BYTE(alpha),green.GetR(),green.GetG(),green.GetB());}
+            fillRound(g,cell,1.5f,fill);
+            if(!known){Pen slash(c.border,1);g.DrawLine(&slash,cell.X,cell.GetBottom(),cell.GetRight(),cell.Y);}
+            else view.hits.push_back({cell,21,day,{}});
+            if(day==selected){Pen focus(blue,1.6f);g.DrawRectangle(&focus,cell);}
+        }
+    }
+    for(int d:{0,2,4})drawUiText(g,d==0?L"一":d==2?L"三":L"五",RectF(0,heatY+d*(ch+gap)-4,20,20),10.5f,c.secondary);
+    float heatEnd=heatY+7*(ch+gap);
+    auto heatNote=selected?usageDate(selected)+L" · "+compactTokens(days.count(selected)?days.at(selected):0)+L" Token":shared?L"点击日期查看当日曲线；斜线表示未上报。":L"点击日期查看当日统计；斜线表示未覆盖。";
+    drawUiText(g,heatNote,RectF(0,heatEnd+7,w,24),11,c.secondary);
+}
+
 int quotaCardHeight(const State &s,const Settings &settings,int maximum,bool history) {
     (void)settings;(void)history;return std::min(maximum,700+int(s.q.extraWindows.size())*108);
 }
@@ -275,7 +293,7 @@ bool TokenRoll::running(int64_t now) const {
 }
 void TokenRoll::update(std::optional<int64_t> tokens,int64_t localDate,bool enabled,int64_t now) {
     if(!tokens){*this={};return;}
-    auto next=compactTokens(*tokens);
+    auto next=exactTokens(*tokens);
     bool opening=!value||day!=localDate;
     if(!opening&&next==text&&enabled){value=tokens;return;}
     int direction=opening||*tokens>=value.value_or(0)?1:-1;
@@ -320,12 +338,54 @@ static void drawRollingTokens(Graphics &g,RectF area,const TokenRoll &roll,int64
     }
     g.Restore(saved);
 }
+void QuotaCardView::syncUsage(const HubRuntime &hub, const HubSettings &config) {
+    if (openMenu==7) return;
+    const auto revision = hub.revision();
+    if (hubRevision == revision && hubMode == config.mode) return;
+    const bool first = hubMode <= 0;
+    hubRevision = revision;
+    hubMode = config.mode;
+    usageSources.clear();
+    sharedDaily.clear();
+    if (!hubMode) { usageSource.clear(); return; }
+
+    auto snapshot = hub.view();
+    usageSources = {{"", L"本机日志"}, {"*", L"全部设备"}};
+    if (snapshot.is_object()) {
+        for (const auto &device : snapshot.value("devices", json::array())) {
+            auto id = device.value("deviceId", std::string());
+            if (id.empty()) continue;
+            auto name = device.value("hostname", id);
+            usageSources.emplace_back(id, wide(name.empty() ? id : name) +
+                (id == config.deviceId ? L"（本机）" : L""));
+        }
+    }
+    if (first || std::none_of(usageSources.begin(), usageSources.end(),
+            [&](const auto &source) { return source.first == usageSource; })) usageSource = "*";
+    if (usageSource.empty()) return;
+
+    auto report = hubSharedUsage(snapshot, usageSource, 0, 0);
+    for (const auto &day : report["daily"])
+        sharedDaily[wide(day["date"].get<std::string>())] = day["tokens"].get<int64_t>();
+}
+
 void paintQuotaCard(Graphics &g,float width,float height,const State &s,const Settings &settings,const QuotaHistory &history,QuotaCardView &view,bool simulated,const UsageReport *usage,int64_t frameTime,bool animate) {
     auto now=frameTime<0?int64_t(GetTickCount64()):frameTime;
     const auto &c=glassPalette(settings.darkAppearance);Color green=parseColor(settings.hourColor,Color(255,33,158,134)),blue=parseColor(settings.weekColor,Color(255,100,141,230));
     view.hits.clear();RectF close(width-40,12,24,25);view.hits.push_back({close,5});
+    RectF menuAnchor;
     view.history=false;
     drawUiText(g,L"当前额度与用量",RectF(20,50,width-40,29),13,c.secondary);
+    const bool shared = !view.usageSource.empty();
+    if (!view.usageSources.empty()) {
+        auto selected = std::find_if(view.usageSources.begin(), view.usageSources.end(),
+            [&](const auto &source) { return source.first == view.usageSource; });
+        RectF picker(width-190,50,170,26);
+        if (selected != view.usageSources.end())
+            quietButton(g,picker,selected->second+L"  ▾",c,false,11);
+        view.hits.push_back({picker,7});
+        if(view.openMenu==7)menuAnchor=picker;
+    }
     auto visibility=settings.visibility(s.q);auto windows=allQuotaWindows(s.q,visibility.hour,visibility.week);view.windows=windows;
     if(!view.history){
         auto body=g.Save();
@@ -343,29 +403,53 @@ void paintQuotaCard(Graphics &g,float width,float height,const State &s,const Se
         if(visibility.hour){auto q=s.q.hour.value_or(WindowQuota{});if(s.q.hour)q.minutes=300;meter(L"5 小时",q,green,20,y,column,false);}
         if(visibility.week){auto q=s.q.week.value_or(WindowQuota{});if(s.q.week)q.minutes=10080;meter(L"每周",q,blue,visibility.hour?36+column:20,y,column,false);}
         y+=108;
-        bool ready=usage&&usage->available;
+        bool ready=shared?!view.sharedDaily.empty():usage&&usage->available;
         UsageView trend;auto today=localDay(utcNow());
         for(int i=-6;i<=0;++i){auto day=shiftLocalDay(today,i);trend.bins.push_back({day,usageDate(day),{}});}
-        if(ready)for(const auto &entry:usage->entries){
+        if(ready&&!shared)for(const auto &entry:usage->entries){
             if(entry.at<trend.bins.front().at||entry.at>=shiftLocalDay(today,1))continue;
             auto day=localDay(entry.at);auto bin=std::lower_bound(trend.bins.begin(),trend.bins.end(),day,[](const auto &a,int64_t b){return a.at<b;});
             if(bin!=trend.bins.end()&&bin->at==day){bin->total.add(entry);trend.total.add(entry);}
         }
+        std::vector<std::optional<int64_t>> values;
+        int64_t sharedTotal=0;
+        bool hasSharedDay=false;
+        for(const auto &bin:trend.bins){
+            if(shared){
+                auto date=usageDate(bin.at,true);
+                std::replace(date.begin(),date.end(),L'/',L'-');
+                auto found=view.sharedDaily.find(date);
+                if(found==view.sharedDaily.end()) values.push_back(std::nullopt);
+                else {values.push_back(found->second);sharedTotal+=found->second;hasSharedDay=true;}
+            }else{
+                bool known=ready&&((!usage->partial&&usage->oldest&&bin.at>=localDay(usage->oldest))||
+                    bin.total.requests>0||bin.total.tokens.total()>0);
+                values.push_back(known?std::optional<int64_t>(bin.total.tokens.total()):std::nullopt);
+            }
+        }
         auto total=trend.bins.back().total;
-        view.todayTokens.update(ready&&!total.overflow?std::optional<int64_t>(total.tokens.total()):std::nullopt,today,animate&&settings.pref().animate&&motionEnabled(),now);
+        auto todayValue=shared?values.back():ready&&!total.overflow?std::optional<int64_t>(total.tokens.total()):std::nullopt;
+        view.todayTokens.update(todayValue,today,animate&&settings.pref().animate&&motionEnabled(),now);
         drawUiText(g,L"今日 Token",RectF(20,y,width/2-20,22),12,c.secondary);
-        if(ready&&!total.overflow)drawRollingTokens(g,RectF(20,y+23,width/2-20,31),view.todayTokens,now,c.ink);
-        else drawUiText(g,ready?L"无法汇总":L"--",RectF(20,y+23,width/2-20,31),24,c.ink,true);
+        if(todayValue)drawRollingTokens(g,RectF(20,y+23,width/2-20,31),view.todayTokens,now,c.ink);
+        else drawUiText(g,!shared&&ready?L"无法汇总":L"--",RectF(20,y+23,width/2-20,31),24,c.ink,true);
         drawUiText(g,L"近 7 天 Token",RectF(width/2,y,width/2-20,22),12,c.secondary);
-        drawUiText(g,ready?(trend.total.overflow?L"无法汇总":compactTokens(trend.total.tokens.total())):L"--",RectF(width/2,y+23,width/2-20,31),24,c.ink,true);
-        drawUiText(g,ready?L"输入 "+compactTokens(total.tokens.input)+L"   ·   输出 "+compactTokens(total.tokens.output):L"正在读取本地会话用量…",RectF(20,y+59,width-40,21),11,c.secondary);
-        drawUiText(g,ready?L"缓存输入 "+compactTokens(total.tokens.cached)+L"   ·   "+std::to_wstring(total.requests)+L" 次请求":L"仅统计本机已记录的 Codex 会话",RectF(20,y+81,width-40,21),11,c.secondary);
+        if(shared?hasSharedDay:ready&&!trend.total.overflow){
+            TokenRoll weekTokens;weekTokens.update(shared?sharedTotal:trend.total.tokens.total(),today,false,now);
+            drawRollingTokens(g,RectF(width/2,y+23,width/2-20,31),weekTokens,now,c.ink);
+        }else drawUiText(g,!shared&&ready?L"无法汇总":L"--",RectF(width/2,y+23,width/2-20,31),24,c.ink,true);
+        if(shared) drawUiText(g,L"Token 按设备上报日期统计 · 上方为本机额度",RectF(20,y+59,width-40,21),11,c.secondary);
+        else if(ready){
+            drawUiText(g,L"输入 "+compactTokens(total.tokens.input)+L"   ·   输出 "+compactTokens(total.tokens.output),RectF(20,y+59,width-40,21),11,c.secondary);
+            drawUiText(g,L"缓存输入 "+compactTokens(total.tokens.cached)+L"   ·   "+std::to_wstring(total.requests)+L" 次请求",RectF(20,y+81,width-40,21),11,c.secondary);
+        }
         y+=111;
         drawUiText(g,L"额度历史",RectF(20,y,110,26),13,c.ink,true);
         if(windows.empty())drawUiText(g,L"尚无可用额度窗口",RectF(20,y+38,width-40,80),12,c.secondary,false,true);
         else {
             view.selected=std::clamp(view.selected,0,int(windows.size())-1);const auto &selected=windows[size_t(view.selected)];
             RectF picker(width-190,y,170,26);quietButton(g,picker,wide(selected.label)+L"  ▾",c,false,11);view.hits.push_back({RectF(picker.X,94+(picker.Y-94)*bodyScale,picker.Width,picker.Height*bodyScale),4});
+            if(view.openMenu==4)menuAnchor=view.hits.back().rect;
             auto samples=history.series(s.q,selected.id);RectF historyPlot(46,y+42,width-68,70);
             Pen grid(c.border,1);for(int i=0;i<3;++i){float yy=historyPlot.GetBottom()-historyPlot.Height*i/2;g.DrawLine(&grid,historyPlot.X,yy,historyPlot.GetRight(),yy);drawUiText(g,std::to_wstring(i*50)+L"%",RectF(13,yy-9,31,18),9,c.secondary,false,true);}
             if(samples.empty()||s.q.accountKey.empty())drawUiText(g,L"等待采样以记录额度历史",historyPlot,12,c.secondary,false,true);
@@ -384,25 +468,21 @@ void paintQuotaCard(Graphics &g,float width,float height,const State &s,const Se
         drawUiText(g,L"每日 Token 消耗 · 近 7 天",RectF(20,y,width-40,24),13,c.ink,true);
         RectF plot(46,y+40,width-70,75);Pen grid(c.border,1);
         for(int i=0;i<3;++i){float yy=plot.Y+plot.Height*i/2;g.DrawLine(&grid,plot.X,yy,plot.GetRight(),yy);}
-        if(ready&&!trend.bins.empty()){
-            int64_t peak=1;for(const auto &b:trend.bins)peak=std::max(peak,b.total.tokens.total());
+        if(shared?hasSharedDay:ready){
+            int64_t peak=1;for(auto value:values)if(value)peak=std::max(peak,*value);
             drawUiText(g,compactTokens(peak),RectF(16,plot.Y-8,29,18),9,c.secondary);
             drawUiText(g,L"0",RectF(20,plot.GetBottom()-9,24,18),9,c.secondary);
             std::vector<PointF> segment;
             auto stroke=[&]{smoothLine(g,segment,blue);segment.clear();};
             for(size_t i=0;i<trend.bins.size();++i){const auto &b=trend.bins[i];float x=plot.X+plot.Width*i/std::max<size_t>(1,trend.bins.size()-1);
                 float left=i==0?plot.X: x-plot.Width/12, right=i+1==trend.bins.size()?plot.GetRight():x+plot.Width/12;
-                bool covered=(!usage->partial&&usage->oldest&&b.at>=localDay(usage->oldest))||b.total.requests>0||b.total.tokens.total()>0;
-                auto caption=usageDate(b.at,true)+L" · "+(covered?exactTokens(b.total.tokens.total())+L" Token":L"未覆盖记录");
+                auto caption=usageDate(b.at,true)+L" · "+(values[i]?exactTokens(*values[i])+L" Token":L"暂无记录");
                 view.hits.push_back({RectF(left,94+(plot.Y-94)*bodyScale,right-left,(plot.Height+22)*bodyScale),6,int64_t(i),utf8(caption)});
-                bool known=(!usage->partial&&usage->oldest&&b.at>=localDay(usage->oldest))||b.total.requests>0||b.total.tokens.total()>0;
-                if(!known)stroke();else {float yy=plot.GetBottom()-plot.Height*float(double(b.total.tokens.total())/peak);segment.emplace_back(x,yy);}
+                if(!values[i])stroke();else {float yy=plot.GetBottom()-plot.Height*float(double(*values[i])/peak);segment.emplace_back(x,yy);}
                 if(i==0||i==3||i+1==trend.bins.size())drawUiText(g,b.label,RectF(x-25,plot.GetBottom()+5,50,20),9.5f,c.secondary,false,true);
             }stroke();
-        }else drawUiText(g,usage&&!usage->error.empty()?L"用量读取失败，请查看统计页":L"暂无可用的本地用量记录",plot,12,c.secondary,false,true);
+        }else drawUiText(g,shared?L"近 7 天暂无同步用量":L"暂无可用的本地用量记录",plot,12,c.secondary,false,true);
         y=plot.GetBottom()+29;
-        drawUiText(g,ready?(!usage->error.empty()?L"用量读取异常 · 显示上次统计":usage->partial||usage->pending?L"本地记录覆盖不完整 · 缓存已包含在输入中":L"本机日志统计 · 缓存已包含在输入中"):L"用量不代表订阅额度或实际账单",RectF(20,y,width-40,20),10,c.secondary);
-        y+=27;
         int capacity=std::max(0,int(((height-76-94)/bodyScale+94-y+1)/108));
         if(!s.q.extraWindows.empty()){
             view.extraScroll=std::clamp(view.extraScroll,0,std::max(0,int(s.q.extraWindows.size())-capacity));
@@ -419,12 +499,74 @@ void paintQuotaCard(Graphics &g,float width,float height,const State &s,const Se
     auto footer=simulated?L"模拟额度与 Token 数据":s.error.empty()?L"更新 "+(s.updated?timeLabel(s.updated,false):L"尚无")+L" · "+std::to_wstring(s.interval)+L" 秒刷新":s.error;
     drawUiText(g,footer,RectF(20,height-25,width-40,20),10,s.stale()?c.warning:c.secondary);
     drawHeading(g,L"Codex 额度",RectF(20,10,width-160,31),20,c.ink);drawUiText(g,s.q.planLabel(),RectF(width-139,13,85,27),13,c.secondary,false,true);drawUiText(g,L"×",close,18,c.secondary,false,true);
+    if(!view.openMenu||menuAnchor.Width==0)return;
+    // Render and hit-test on the same surface as the card, above its charts.
+    const bool devices=view.openMenu==7;
+    const int count=int(devices?view.usageSources.size():view.windows.size());
+    if(!count)return;
+    constexpr float rowHeight=29, inset=5;
+    const float spaceBelow=height-menuAnchor.GetBottom()-12,spaceAbove=menuAnchor.Y-12;
+    const int rows=std::min(count,std::clamp(int((std::max(spaceAbove,spaceBelow)-2*inset)/rowHeight),1,7));
+    const float menuHeight=rows*rowHeight+2*inset;
+    const float menuWidth=std::min(270.f,width-24);
+    const float top=menuHeight<=spaceBelow?menuAnchor.GetBottom()+4:
+        std::max(8.f,menuAnchor.Y-menuHeight-4);
+    const RectF menu(menuAnchor.GetRight()-menuWidth,top,menuWidth,menuHeight);
+    drawPanel(g,menu,9,c.mid,c.border);
+    view.hits.clear();
+    view.menuOffset=std::clamp(view.menuOffset,0,count-rows);
+    for(int i=0;i<rows;++i){
+        int index=view.menuOffset+i;
+        RectF row(menu.X+inset,menu.Y+inset+i*rowHeight,menu.Width-2*inset,rowHeight);
+        auto label=devices?view.usageSources[index].second:wide(view.windows[index].label);
+        bool selected=devices?view.usageSources[index].first==view.usageSource:index==view.selected;
+        if(selected||index==view.hoveredOption)fillRound(g,row,6,selected?c.active:c.hover);
+        if(selected)drawUiText(g,L"✓",RectF(row.X+7,row.Y,17,row.Height),12,c.ink);
+        drawUiText(g,label,RectF(row.X+28,row.Y,row.Width-44,row.Height),12,c.ink);
+        view.hits.push_back({row,8,index});
+    }
+    if(count>rows){
+        const float track=menuHeight-2*inset;
+        fillRound(g,RectF(menu.GetRight()-8,menu.Y+inset+track*view.menuOffset/count,3,track*rows/count),1.5f,c.thumb);
+    }
+    view.hits.push_back({RectF(0,0,width,height),9});
 }
-bool quotaCardAction(QuotaCardView &view,int action,HWND window,const State &) {
-    if(action==1){view.history=false;return true;}if(action==2){view.history=true;return true;}
-    if(action==4){const auto &windows=view.windows;HMENU menu=CreatePopupMenu();for(size_t i=0;i<windows.size();++i)AppendMenuW(menu,MF_STRING|(int(i)==view.selected?MF_CHECKED:0),UINT_PTR(i+1),wide(windows[i].label).c_str());
-        POINT at{};GetCursorPos(&at);int chosen=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON,at.x,at.y,0,window,nullptr);DestroyMenu(menu);if(chosen>0)view.selected=chosen-1;return true;}
-    return false;
+void quotaCardAction(QuotaCardView &view,const AnalyticsHit &hit) {
+    if(hit.action==4||hit.action==7){
+        view.openMenu=hit.action;
+        view.menuOffset=0;
+        view.hoveredDay=-1;
+    }else if(hit.action==8||hit.action==9){
+        if(hit.action==8&&view.openMenu==7&&size_t(hit.value)<view.usageSources.size()){
+            view.usageSource=view.usageSources[size_t(hit.value)].first;
+            view.hubRevision=uint64_t(-1);
+            view.todayTokens={};
+        }else if(hit.action==8&&view.openMenu==4&&size_t(hit.value)<view.windows.size()){
+            view.selected=int(hit.value);
+        }
+        view.openMenu=0;
+        view.hoveredOption=-1;
+    }
+}
+void quotaCardScroll(QuotaCardView &view,int direction) {
+    if(view.openMenu){view.menuOffset=std::max(0,view.menuOffset+direction);view.hoveredOption=-1;}
+    else view.extraScroll=std::max(0,view.extraScroll+direction);
+}
+static bool quotaMenuKey(QuotaCardView &view,WPARAM key) {
+    if(!view.openMenu)return false;
+    if(key==VK_ESCAPE){view.openMenu=0;view.hoveredOption=-1;return true;}
+    const int count=int(view.openMenu==7?view.usageSources.size():view.windows.size());
+    if(!count)return false;
+    if(key==VK_RETURN&&view.hoveredOption>=0){
+        quotaCardAction(view,{RectF(),8,view.hoveredOption});return true;
+    }
+    if(key!=VK_UP&&key!=VK_DOWN)return false;
+    int rows=int(std::count_if(view.hits.begin(),view.hits.end(),[](const auto &hit){return hit.action==8;}));
+    if(!rows)return true;
+    const int next=view.hoveredOption<0?view.menuOffset:std::clamp(view.hoveredOption+(key==VK_UP?-1:1),0,count-1);
+    view.menuOffset=std::clamp(view.menuOffset,std::max(0,next-rows+1),next);
+    view.hoveredOption=next;
+    return true;
 }
 QuotaPopup::QuotaPopup(Application *a,HWND parent,const Settings &appearance):app(a),settings(appearance) {
     simulated=app->testing||app->preview;dpi=GetDpiForWindow(parent);
@@ -445,6 +587,7 @@ void QuotaPopup::reveal(){
 static void renderQuotaPopup(QuotaPopup &p,Surface &image,bool animate=true){Graphics g(image.bitmap.get());g.SetSmoothingMode(SmoothingModeAntiAlias);
     if(p.simulated){if(!p.frost)p.frost=previewFrost(image.width,image.height);paintFrost(g,RectF(0,0,float(image.width),float(image.height)),0,glassPalette(p.settings.darkAppearance),p.frost.get(),RectF(0,0,float(image.width),float(image.height)));}
     else paintBackdrop(g,glassPalette(p.settings.darkAppearance),p.backdrop);
+    p.view.syncUsage(p.app->hub,p.app->hubConfig);
     float d=p.dpi/96.f;g.ScaleTransform(d,d);paintQuotaCard(g,image.width/d,image.height/d,p.app->state,p.settings,p.app->quotaHistory,p.view,p.simulated||p.app->testing||p.app->preview,&p.app->popupUsage,-1,animate);g.Flush(FlushIntentionSync);
     if(IsWindowVisible(p.window))SetTimer(p.window,1,p.view.todayTokens.running(GetTickCount64())?16:50,nullptr);
 }
@@ -452,12 +595,12 @@ void QuotaPopup::draw(HDC dc){RECT client{};GetClientRect(window,&client);Surfac
 void QuotaPopup::capture(const fs::path &file){RECT r{};GetClientRect(window,&r);Surface image(r.right,r.bottom);renderQuotaPopup(*this,image,false);for(int i=0;i<image.width*image.height;++i)image.pixels[i*4+3]=255;image.save(file);}
 LRESULT CALLBACK QuotaPopup::procedure(HWND w,UINT msg,WPARAM wp,LPARAM lp){auto self=reinterpret_cast<QuotaPopup *>(GetWindowLongPtrW(w,GWLP_USERDATA));if(msg==WM_NCCREATE){self=static_cast<QuotaPopup *>(reinterpret_cast<CREATESTRUCTW *>(lp)->lpCreateParams);SetWindowLongPtrW(w,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));}if(!self)return DefWindowProcW(w,msg,wp,lp);
     switch(msg){case WM_NCCALCSIZE:return 0;case WM_ERASEBKGND:return 1;case WM_PAINT:{PAINTSTRUCT p{};auto dc=BeginPaint(w,&p);self->draw(dc);EndPaint(w,&p);return 0;}
-    case WM_SHOWWINDOW:if(!wp)KillTimer(w,1);break;
+    case WM_SHOWWINDOW:if(!wp){KillTimer(w,1);self->view.openMenu=0;self->view.hoveredOption=-1;}break;
     case WM_PRINTCLIENT:self->draw(reinterpret_cast<HDC>(wp));return 0;
     case WM_TIMER:if(IsWindowVisible(w)){
         POINT pointer{};GetCursorPos(&pointer);RECT bounds{};GetWindowRect(w,&bounds);auto now=GetTickCount64();
         if(PtInRect(&bounds,pointer))self->lastInside=now;
-        else if(now-self->lastInside>=1500){ShowWindow(w,SW_HIDE);KillTimer(w,1);return 0;}
+        else if(now-self->lastInside>=QuotaHoverGraceMs){ShowWindow(w,SW_HIDE);KillTimer(w,1);return 0;}
         if(now-self->lastPaint>=1000){self->lastPaint=now;self->app->refreshPopupUsage();InvalidateRect(w,nullptr,FALSE);}
         if(self->view.todayTokens.started>=0){
             InvalidateRect(w,nullptr,FALSE);
@@ -465,11 +608,11 @@ LRESULT CALLBACK QuotaPopup::procedure(HWND w,UINT msg,WPARAM wp,LPARAM lp){auto
         }
     }return 0;
     case WM_NCHITTEST:{POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};ScreenToClient(w,&p);RECT r{};GetClientRect(w,&r);return p.y<int(45*self->dpi/96.f)&&p.x<r.right-int(48*self->dpi/96.f)?HTCAPTION:HTCLIENT;}
-    case WM_LBUTTONUP:{float d=self->dpi/96.f;for(const auto &h:self->view.hits)if(h.rect.Contains(GET_X_LPARAM(lp)/d,GET_Y_LPARAM(lp)/d)){if(h.action==5)ShowWindow(w,SW_HIDE);else if(h.action==3){ShowWindow(w,SW_HIDE);self->app->showSettings();self->app->settingsWindow->selectPage(4);}else {quotaCardAction(self->view,h.action,w,self->app->state);self->reveal();}InvalidateRect(w,nullptr,FALSE);break;}return 0;}
+    case WM_LBUTTONUP:{float d=self->dpi/96.f;for(const auto &h:self->view.hits)if(h.rect.Contains(GET_X_LPARAM(lp)/d,GET_Y_LPARAM(lp)/d)){if(h.action==5)ShowWindow(w,SW_HIDE);else if(h.action==3){ShowWindow(w,SW_HIDE);self->app->showSettings();self->app->settingsWindow->selectPage(4);}else {quotaCardAction(self->view,h);}InvalidateRect(w,nullptr,FALSE);break;}return 0;}
     case WM_MOUSEMOVE:{TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,w,0};TrackMouseEvent(&track);float d=self->dpi/96.f;if(quotaCardHover(self->view,GET_X_LPARAM(lp)/d,GET_Y_LPARAM(lp)/d))InvalidateRect(w,nullptr,FALSE);return 0;}
     case WM_MOUSELEAVE:if(quotaCardHover(self->view,-1,-1))InvalidateRect(w,nullptr,FALSE);return 0;
-    case WM_MOUSEWHEEL:self->view.extraScroll=std::max(0,self->view.extraScroll+(GET_WHEEL_DELTA_WPARAM(wp)<0?1:-1));InvalidateRect(w,nullptr,FALSE);return 0;
-    case WM_KEYDOWN:if(wp==VK_ESCAPE){ShowWindow(w,SW_HIDE);return 0;}if(wp==VK_LEFT||wp==VK_RIGHT){self->view.history=wp==VK_RIGHT;self->reveal();InvalidateRect(w,nullptr,FALSE);return 0;}break;
+    case WM_MOUSEWHEEL:quotaCardScroll(self->view,GET_WHEEL_DELTA_WPARAM(wp)<0?1:-1);InvalidateRect(w,nullptr,FALSE);return 0;
+    case WM_KEYDOWN:if(quotaMenuKey(self->view,wp)){InvalidateRect(w,nullptr,FALSE);return 0;}if(wp==VK_ESCAPE){ShowWindow(w,SW_HIDE);return 0;}if(wp==VK_LEFT||wp==VK_RIGHT){self->view.history=wp==VK_RIGHT;self->reveal();InvalidateRect(w,nullptr,FALSE);return 0;}break;
     case WM_CLOSE:ShowWindow(w,SW_HIDE);return 0;
     case WM_DWMCOMPOSITIONCHANGED:case WM_THEMECHANGED:case WM_SETTINGCHANGE:self->backdrop=configureBackdrop(w,self->settings.darkAppearance);InvalidateRect(w,nullptr,FALSE);return 0;
     case WM_NCDESTROY:self->window=nullptr;SetWindowLongPtrW(w,GWLP_USERDATA,0);break;}
@@ -513,8 +656,8 @@ int analyticsUiTests(const fs::path &dir){
         roll.update(std::nullopt,day,true,1000);
         check(!roll.running(1000)&&roll.text.empty(),"unavailable Token totals do not animate a fabricated zero");
         roll.update(48580000,day,true,1100);
-        check(roll.text==L"48.58M"&&roll.running(1100)&&roll.position(0,1100)==0,"today Token reveal starts rolling digits toward the actual compact total");
-        auto started=roll.started;roll.update(48580001,day,true,1250);
+        check(roll.text==L"48,580,000"&&roll.running(1100)&&roll.position(0,1100)==0,"today Token reveal starts rolling digits toward the actual exact total");
+        auto started=roll.started;roll.update(48580000,day,true,1250);
         check(roll.started==started,"refreshes with unchanged displayed digits do not restart the roll");
         double position=roll.position(0,1400);roll.update(49580000,day,true,1400);
         check(std::abs(roll.position(0,1400)-position)<1e-9,"a new total retargets from the fractional visible digit position");
@@ -524,14 +667,14 @@ int analyticsUiTests(const fs::path &dir){
         roll.update(47580000,day,false,3200);
         check(!roll.running(3200)&&roll.position(1,3200)==7,"disabling animation immediately shows the actual total");
         for(auto tokens:{int64_t(0),int64_t(999),int64_t(1000),int64_t(999999),int64_t(1000000),INT64_MAX}){
-            roll.update(tokens,day,true,4000);bool exact=roll.text==compactTokens(tokens);
+            roll.update(tokens,day,true,4000);bool exact=roll.text==exactTokens(tokens);
             for(size_t i=0;i<roll.text.size();++i)if(roll.text[i]>=L'0'&&roll.text[i]<=L'9')exact=exact&&((int(std::round(roll.position(i,6000)))%10+10)%10)==roll.text[i]-L'0';
-            check(exact,"digit and K/M/B unit transitions preserve the formatted total, including large counts");
+            check(exact,"digit and thousands separator transitions preserve the exact total, including large counts");
         }
         roll.update(123,shiftLocalDay(day,1),true,7000);
         check(roll.position(0,7000)==0&&roll.text==L"123","a new local calendar day resets the reveal state");
         roll.update(std::nullopt,day,true,7100);check(roll.text.empty()&&!roll.running(7100),"missing data clears an in-progress roll");
-        // Native rendered frames, deliberately synthetic; the suffix and label
+        // Native rendered frames, deliberately synthetic; the separators and label
         // remain fixed while individual digits move inside the number bounds.
         for(bool dark:{false,true})for(int dpi:{96,144,192}){
             float scale=dpi/96.f;std::vector<BYTE> first,last;
@@ -647,11 +790,11 @@ int analyticsUiTests(const fs::path &dir){
             check(!overlay.codexCard.todayTokens.running(GetTickCount64()),"native hover animation timer settles on the final total");
         }
         overlay.hover=true;POINT outside{monitor.work.left-100,monitor.work.top-100};
-        overlay.lastInside=GetTickCount64()-1000;overlay.tick(&outside);
-        check(IsWindowVisible(overlay.details),"quota hover remains visible during the 1.5 second leave grace period");
+        overlay.lastInside=GetTickCount64()-800;overlay.tick(&outside);
+        check(IsWindowVisible(overlay.details),"quota hover remains visible before the one-second deadline");
         RECT card{};GetWindowRect(overlay.details,&card);POINT inside{card.left+10,card.top+10};overlay.tick(&inside);
         check(GetTickCount64()-overlay.lastInside<100,"returning to quota details resets the leave timer");
-        overlay.lastInside=GetTickCount64()-1600;overlay.tick(&outside);
+        overlay.lastInside=GetTickCount64()-1050;overlay.tick(&outside);
         check(!IsWindowVisible(overlay.details),"quota hover closes after the leave grace period");
         check(!overlay.codexCard.todayTokens.value,"hiding the hover card clears its animation state");
         overlay.settings.preferences[overlay.settings.styleIndex()].animate=false;overlay.showDetails();

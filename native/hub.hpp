@@ -4,7 +4,7 @@
 namespace quota {
 struct HubSettings {
     int mode = 0, port = 17321;
-    std::string url, deviceId;
+    std::string url, deviceId, deviceName;
     static HubSettings load();
     void save() const;
 };
@@ -16,7 +16,8 @@ int hubAddressRank(const std::wstring &name);
 bool usableHubAddress(uint32_t ip);
 std::vector<std::wstring> hubAddresses(int port);
 UsageReport hubRetainUsage(const UsageReport &report,const fs::path &archive);
-json hubLocalSnapshot(const UsageReport &report, const State &state, const std::string &deviceId);
+json hubLocalSnapshot(const UsageReport &report, const State &state, const std::string &deviceId,
+                      const std::string &deviceName = {});
 json hubNormalizeRemote(const json &stats,const json &devices={},const json &history={});
 json hubSharedUsage(const json &view,const std::string &device,int period,int group);
 int sharedUsageTests(std::ostream &log,const fs::path &directory);

@@ -320,6 +320,8 @@ void Overlay::hideDetails() {
         ShowWindow(details, SW_HIDE);
     }
     codexCard.todayTokens = {};
+    codexCard.openMenu = 0;
+    codexCard.hoveredOption = -1;
     detailFrost.reset();
     detailImage.reset();
     chartHover = -1;
@@ -362,6 +364,7 @@ void Overlay::showDetails(const fs::path &capture) {
         if (simulated) paintFrost(g, glass, 16 * d, colors, detailFrost.get(), glass);
         else paintBackdrop(g, colors, detailBackdrop);
         g.ScaleTransform(d, d);
+        codexCard.syncUsage(app->hub,app->hubConfig);
         paintQuotaCard(g, width / d, height / d, state, settings, app->quotaHistory, codexCard, simulated, &app->popupUsage,
                        -1, capture.empty());
     }
@@ -377,6 +380,9 @@ void Overlay::tick(const POINT *simulatedPointer) {
         hideDetails();
         return;
     }
+    if (kind == WidgetKind::Codex && IsWindowVisible(details) &&
+        (codexCard.hubRevision != app->hub.revision() || codexCard.hubMode != app->hubConfig.mode))
+        showDetails();
     POINT p;
     if (simulatedPointer)
         p = *simulatedPointer;
@@ -406,7 +412,7 @@ void Overlay::tick(const POINT *simulatedPointer) {
         }
         if (on && !dragging && now - hoverStart >= 225 && !IsWindowVisible(details))
             showDetails();
-    } else if (hover && now - lastInside >= (kind == WidgetKind::Codex ? 1500 : 180)) {
+    } else if (hover && now - lastInside >= (kind == WidgetKind::Codex ? QuotaHoverGraceMs : 180)) {
         hover = false;
         hideDetails();
         render();
@@ -498,7 +504,7 @@ LRESULT CALLBACK Overlay::detailProcedure(HWND w, UINT msg, WPARAM wp, LPARAM lp
             else if (hit.action == 3) {
                 self->hideDetails();
                 PostMessageW(self->app->controller, SettingsMessage, reinterpret_cast<WPARAM>(self->monitor.handle), 4);
-            } else { quotaCardAction(self->codexCard, hit.action, w, self->state); self->showDetails(); }
+            } else { quotaCardAction(self->codexCard, hit); self->showDetails(); }
             return 0;
         }
     }
@@ -509,7 +515,7 @@ LRESULT CALLBACK Overlay::detailProcedure(HWND w, UINT msg, WPARAM wp, LPARAM lp
         return 0;
     }
     if (self && self->kind == WidgetKind::Codex && msg == WM_MOUSEWHEEL) {
-        self->codexCard.extraScroll = std::max(0, self->codexCard.extraScroll + (GET_WHEEL_DELTA_WPARAM(wp) < 0 ? 1 : -1));
+        quotaCardScroll(self->codexCard,GET_WHEEL_DELTA_WPARAM(wp)<0?1:-1);
         self->showDetails(); return 0;
     }
     if (self && msg == WM_ERASEBKGND) return 1;

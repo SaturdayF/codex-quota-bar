@@ -5,6 +5,11 @@ namespace {
 double n(const json &j,const char *key){auto i=j.find(key);return i!=j.end()&&i->is_number()?i->get<double>():0;}
 std::string text(const json &j,const char *key,const std::string &fallback={}){auto i=j.find(key);return i!=j.end()&&i->is_string()?i->get<std::string>():fallback;}
 std::wstring tokens(double v){return compactTokens(int64_t(v));}
+std::string chartDate(int64_t day){
+ auto date=usageDate(day,true);
+ std::replace(date.begin(),date.end(),L'/',L'-');
+ return utf8(date);
+}
 std::wstring money(const json &row){return row.value("costKnown",true)?dollarAmount(n(row,"cost"),n(row,"unpricedTokens")>0):L"未知";}
 std::wstring quotaText(const json &provider){
  auto account=text(provider,"accountLabel");if(account.empty())account=text(provider,"planLabel","Codex");
@@ -38,20 +43,42 @@ void SettingsWindow::syncUsageSources(bool force){
 }
 void SettingsWindow::prepareSharedUsage(){
  if(usageSource.empty())return;sharedUsage=hubSharedUsage(app->hub.view(),usageSource,sharedPeriod,usageView.group);sharedRows=sharedUsage["groups"];
+ sharedHeat.clear();
+ std::map<std::string,int64_t> dates;
+ auto today=localDay(utcNow());
+ for(int i=-370;i<=0;++i){auto day=shiftLocalDay(today,i);dates.emplace(chartDate(day),day);}
+ for(const auto &row:sharedUsage["daily"]){
+  auto day=dates.find(text(row,"date"));
+  if(day!=dates.end())sharedHeat[day->second]=int64_t(n(row,"tokens"));
+ }
+ if(sharedChartDay&&!sharedHeat.count(sharedChartDay))sharedChartDay=0;
  usageView.groups.clear();for(const auto &row:sharedRows){UsageGroupRow group;group.key=row.value("key",std::string());group.title=wide(row.value("label",std::string()));usageView.groups.push_back(group);}
  usageView.groupPage=std::clamp(usageView.groupPage,0,std::max(0,(int(sharedRows.size())-1)/5));
 }
 void SettingsWindow::sharedUsageCommand(int id){
  if(id==UsageRefresh){app->hub.requestRefresh();return;}
  if(id==UsageQuota){std::wstring text;for(const auto &p:sharedUsage.value("providers",json::array())){if(!text.empty())text+=L"\n\n";text+=quotaText(p);}openHelp(L"同步的 Codex 账户额度",text.empty()?L"尚未收到此来源的额度采样。":text+L"\n\n按账户保留采样；设备额度百分比不相加。");return;}
+ if(id>=UsageRange24&&id<=UsageRange30){
+  sharedRange=id==UsageRange24?1:id==UsageRange7?7:30;
+  sharedChartDay=0;usageView.hovered=-1;
+  InvalidateRect(content,nullptr,FALSE);
+  for(int control:{UsageRange24,UsageRange7,UsageRange30})InvalidateRect(GetDlgItem(content,control),nullptr,FALSE);
+  return;
+ }
  if(id==UsageSeven)sharedPeriod=0;else if(id==UsageThirty)sharedPeriod=1;else if(id==UsageAll)sharedPeriod=2;
  else if(id==UsageCost||id==UsageTokens)usageView.tokens=id==UsageTokens;
  else if(id>=UsageModels&&id<=UsageAccounts){usageView.group=id-UsageModels;usageView.groupPage=0;}
  else if(id==UsagePrevious||id==UsageNext)usageView.groupPage+=id==UsageNext?1:-1;
- else if(id==UsageClear){sharedPeriod=0;usageView.groupPage=0;}
+ else if(id==UsageClear){sharedPeriod=0;usageView.groupPage=0;sharedChartDay=0;usageView.hovered=-1;}
  prepareSharedUsage();layout();InvalidateRect(content,nullptr,FALSE);
 }
 void SettingsWindow::sharedUsageClick(float x,float y){
+ for(const auto &hit:usageView.hits)if(hit.action==21&&hit.rect.Contains(x,y)){
+  sharedChartDay=sharedChartDay==hit.value?0:hit.value;usageView.hovered=-1;
+  InvalidateRect(content,nullptr,FALSE);
+  for(int control:{UsageRange24,UsageRange7,UsageRange30})InvalidateRect(GetDlgItem(content,control),nullptr,FALSE);
+  return;
+ }
  for(const auto &hit:usageView.hits)if(hit.action==23&&hit.rect.Contains(x,y)){
   auto index=size_t(hit.value);if(index>=sharedRows.size())return;const auto &row=sharedRows[index];auto metadata=row.value("metadata",json::object());
   std::wstring text=wide(row.value("label",std::string()))+L"\n"+wide(row.value("detail",std::string()))+L"\n\n已记录 "+tokens(n(row,"tokens"))+L" Token\n费用估算 "+money(row);
@@ -74,20 +101,52 @@ void SettingsWindow::drawSharedUsage(Graphics &g,const GlassPalette &c){
  std::wstring mix[]={L"缓存输入 "+(known?tokens(n(total,"cache")):L"未知"),L"输出 "+(known?tokens(n(total,"output")):L"未知"),L"设备 "+std::to_wstring(sharedUsage.value("deviceCount",0)),L"统计周期 "+std::wstring(sharedPeriod==0?L"今日":sharedPeriod==1?L"本月":L"累计")};
  for(int i=0;i<4;++i)drawUiText(g,mix[i],RectF(w*i/4,202,w/4-4,25),11.5f,c.secondary);
  Pen border(c.border,1);g.DrawLine(&border,0.f,235.f,w,235.f);drawHeading(g,L"每日共享用量",RectF(0,247,200,29),16,c.ink);
- drawUiText(g,L"最近 30 个已记录日期 · 各设备上报的日期口径",RectF(0,284,w,22),11,c.secondary);
- auto daily=sharedUsage["daily"];if(daily.size()>30)daily.erase(daily.begin(),daily.end()-30);
- double maxTokens=1,maxCost=1;for(const auto &d:daily){maxTokens=std::max(maxTokens,n(d,"tokens"));maxCost=std::max(maxCost,n(d,"cost"));}
- RectF plot(43,316,w-51,132);for(int i=0;i<3;++i){float y=plot.GetBottom()-plot.Height*i/2;g.DrawLine(&border,plot.X,y,plot.GetRight(),y);drawUiText(g,tokens(maxTokens*i/2),RectF(0,y-10,38,20),10.5f,c.muted,false,true);}
- std::vector<PointF> tokenPoints,costPoints;std::vector<std::vector<PointF>> costSegments;float step=daily.empty()?0:plot.Width/daily.size();
- for(size_t i=0;i<daily.size();++i){const auto &d=daily[i];float x=plot.X+step*(i+.5f);tokenPoints.emplace_back(x,plot.GetBottom()-plot.Height*float(n(d,"tokens")/maxTokens));if(n(d,"unpricedTokens")==0)costPoints.emplace_back(x,plot.GetBottom()-plot.Height*float(n(d,"cost")/maxCost));else if(!costPoints.empty()){costSegments.push_back(std::move(costPoints));costPoints.clear();}
-  usageView.hits.push_back({RectF(x-step/2,plot.Y,step,plot.Height+24),20,int64_t(i),{}});
-  if(i%std::max<size_t>(1,(daily.size()+4)/5)==0||i+1==daily.size())drawUiText(g,wide(d.value("date",std::string()).substr(5)),RectF(x-27,plot.GetBottom()+8,54,20),10,c.secondary,false,true);
+ const auto now=utcNow(),today=localDay(now);
+ const auto start=sharedChartDay?sharedChartDay:sharedRange==1?localDay(now-86400):shiftLocalDay(today,1-sharedRange);
+ const auto end=sharedChartDay?sharedChartDay:today;
+ std::wstring captionRange=sharedChartDay?usageDate(sharedChartDay,true)+L" · 点击同一格返回时间筛选":
+    sharedRange==1?L"24 小时涉及的日期 · 展示整日上报值，无小时明细":L"各设备上报的日期口径 · 断点表示该日未上报";
+ drawUiText(g,captionRange,RectF(254,286,w-254,24),11,c.secondary);
+ std::map<std::string,json> reported;
+ for(const auto &row:sharedUsage["daily"])reported.emplace(text(row,"date"),row);
+ std::vector<std::string> dates;
+ std::vector<const json *> daily;
+ for(auto day=start;day<=end;day=shiftLocalDay(day,1)){
+  dates.push_back(chartDate(day));auto row=reported.find(dates.back());
+  daily.push_back(row==reported.end()?nullptr:&row->second);
  }
- if(!costPoints.empty())costSegments.push_back(std::move(costPoints));
- if(tokenPoints.size()>1){Pen line(blue,2.2f);g.DrawLines(&line,tokenPoints.data(),int(tokenPoints.size()));if(!usageView.tokens){Pen cost(green,2);for(const auto &points:costSegments)if(points.size()>1)g.DrawLines(&cost,points.data(),int(points.size()));}}
- else if(tokenPoints.size()==1){SolidBrush brush(blue);g.FillEllipse(&brush,tokenPoints[0].X-3,tokenPoints[0].Y-3,6.f,6.f);}
- drawUiText(g,usageView.tokens?L"蓝线：Token":L"蓝线：Token · 绿线：费用（独立刻度）",RectF(43,480,w-43,22),11,c.secondary);
- if(usageView.hovered>=0&&usageView.hovered<int(daily.size())){auto row=daily[size_t(usageView.hovered)];auto cost=n(row,"unpricedTokens")>0&&n(row,"cost")==0?L"价格未知":dollarAmount(n(row,"cost"),n(row,"unpricedTokens")>0);drawUiText(g,wide(row.value("date",std::string()))+L" · "+tokens(n(row,"tokens"))+L" Token · "+cost,RectF(43,451,w-43,22),11,c.ink);}
+ double maxTokens=1;for(const auto *d:daily)if(d)maxTokens=std::max(maxTokens,n(*d,"tokens"));
+ RectF plot(43,353,w-51,95);for(int i=0;i<3;++i){float y=plot.GetBottom()-plot.Height*i/2;g.DrawLine(&border,plot.X,y,plot.GetRight(),y);drawUiText(g,tokens(maxTokens*i/2),RectF(0,y-10,38,20),10.5f,c.muted,false,true);}
+ std::vector<PointF> tokenPoints;
+ bool hasReportedDay=false;
+ float step=daily.empty()?0:plot.Width/daily.size();
+ for(size_t i=0;i<daily.size();++i){
+  const auto *row=daily[i];float x=plot.X+step*(i+.5f);
+  if(row){
+   auto count=n(*row,"tokens");
+   tokenPoints.emplace_back(x,plot.GetBottom()-plot.Height*float(count/maxTokens));
+   hasReportedDay=true;
+  }else{smoothLine(g,tokenPoints,blue);tokenPoints.clear();}
+  usageView.hits.push_back({RectF(x-step/2,343,step,plot.GetBottom()+24-343),20,int64_t(i),dates[i]});
+  if(i%std::max<size_t>(1,(daily.size()+4)/5)==0||i+1==daily.size())drawUiText(g,wide(dates[i].substr(5)),RectF(x-27,plot.GetBottom()+8,54,20),10,c.secondary,false,true);
+ }
+ smoothLine(g,tokenPoints,blue);
+ if(!hasReportedDay)drawUiText(g,L"此时间范围暂无上报记录",plot,12,c.secondary,false,true);
+ drawUiText(g,L"蓝线：Token · 悬停查看每日消耗",RectF(43,480,w-43,22),11,c.secondary);
+ if(usageView.hovered>=0&&usageView.hovered<int(daily.size())){
+  auto index=size_t(usageView.hovered);const auto *row=daily[index];
+  auto detail=wide(dates[index])+L" · ";
+  if(row){
+   auto value=std::to_wstring(int64_t(n(*row,"tokens")));
+   for(int i=int(value.size())-3;i>0;i-=3)value.insert(size_t(i),L",");
+   detail+=value+L" Token";
+  }else detail+=L"未上报";
+  float x=plot.X+step*(index+.5f);
+  Pen marker(blue,1);marker.SetDashStyle(DashStyleDash);
+  g.DrawLine(&marker,x,plot.Y,x,plot.GetBottom());
+  float tipWidth=std::min(w,uiTextWidth(g,detail,11,false)+12);
+  drawUiText(g,detail,RectF(std::clamp(x-tipWidth/2,0.f,w-tipWidth),plot.Y-30,tipWidth,24),11,c.ink,false,true);
+ }
  g.DrawLine(&border,0.f,516.f,w,516.f);drawHeading(g,L"同步的账户额度",RectF(0,528,w,27),16,c.ink);
  auto providers=sharedUsage["providers"];int shown=0;
  for(const auto &provider:providers){if(shown==2)break;float y=567+shown*68;auto label=text(provider,"accountLabel");if(label.empty())label=text(provider,"planLabel","Codex");
@@ -97,8 +156,10 @@ void SettingsWindow::drawSharedUsage(Graphics &g,const GlassPalette &c){
  }
  if(!shown)drawUiText(g,L"此来源尚未提供额度采样。",RectF(0,575,w,28),13,c.secondary);
  drawUiText(g,L"按账户区分，百分比不相加；“同步额度”可查看全部采样。",RectF(0,687,w,21),11,c.secondary);
- const wchar_t *groupLabels[]={L"模型",L"项目",L"已同步会话",L"设备"};drawUiText(g,groupLabels[std::clamp(usageView.group,0,3)],RectF(0,775,w*.5f,24),11,c.secondary);drawUiText(g,L"Token",RectF(w*.57f,775,w*.18f,24),11,c.secondary,false,true);drawUiText(g,L"估算费用",RectF(w*.78f,775,w*.22f,24),11,c.secondary,false,true);
- size_t first=std::min(sharedRows.size(),size_t(usageView.groupPage)*5),count=std::min<size_t>(5,sharedRows.size()-first);float y=802;
+ paintUsageHeatmap(g,c,green,blue,usageView,sharedHeat,today,0,true,sharedChartDay,w,710,true);
+ g.DrawLine(&border,0.f,710.f+SharedHeatmapHeight,w,710.f+SharedHeatmapHeight);
+ const wchar_t *groupLabels[]={L"模型",L"项目",L"已同步会话",L"设备"};drawUiText(g,groupLabels[std::clamp(usageView.group,0,3)],RectF(0,775+SharedHeatmapHeight,w*.5f,24),11,c.secondary);drawUiText(g,L"Token",RectF(w*.57f,775+SharedHeatmapHeight,w*.18f,24),11,c.secondary,false,true);drawUiText(g,L"估算费用",RectF(w*.78f,775+SharedHeatmapHeight,w*.22f,24),11,c.secondary,false,true);
+ size_t first=std::min(sharedRows.size(),size_t(usageView.groupPage)*5),count=std::min<size_t>(5,sharedRows.size()-first);float y=802+SharedHeatmapHeight;
  for(size_t i=0;i<count;++i){const auto &row=sharedRows[first+i];drawUiText(g,wide(row.value("label",std::string())),RectF(0,y,w*.55f,25),14,c.ink,true);drawUiText(g,wide(row.value("detail",std::string())),RectF(0,y+26,w*.55f,21),10.5f,c.secondary);drawUiText(g,tokens(n(row,"tokens")),RectF(w*.57f,y,w*.18f,28),14,c.ink,false,true);drawUiText(g,money(row),RectF(w*.78f,y,w*.22f,28),14,c.ink,false,true);usageView.hits.push_back({RectF(0,y,w,53),23,int64_t(first+i),row.value("key",std::string())});y+=57;}
  if(!count){drawUiText(g,usageView.group==2?L"此周期没有同步的会话明细；可切换“今日”或“本月”。":L"此来源尚未提供该分组明细。",RectF(0,y,w,46),13,c.secondary);y+=88;}
  if(sharedRows.size()>5)y+=48;
