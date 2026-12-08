@@ -105,6 +105,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             deepSeekUiTests(after(L"--output", L"deepseek-ui-tests"));
             result = 0;
         }
+        else if (has(L"--antigravity-ui-test")) {
+            antigravityUiTests(after(L"--output", L"antigravity-ui-tests"));
+            result = 0;
+        }
         else if (has(L"--render-ui"))
             renderPreviews(after(L"--render-ui", L"native-previews"));
         else if (has(L"--edge-token-probe") || has(L"--browser-token-probe")) {

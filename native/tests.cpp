@@ -292,6 +292,7 @@ int selfTests(const fs::path &output) {
     fs::remove(fixture);
     checks += uninstallTests(log);
     checks += deepSeekTests(log);
+    checks += antigravityTests(log);
     checks += analyticsTests(log, output.parent_path() / L"analytics-fixtures");
     const std::string digest(64, 'a');
     json asset{{"name", "CodexQuotaBar-v0.3.10-Setup.exe"}, {"size", 123},

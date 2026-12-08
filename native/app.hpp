@@ -1,6 +1,7 @@
 #pragma once
 #include "drawing.hpp"
 #include "deepseek.hpp"
+#include "antigravity.hpp"
 #include "browser_token.hpp"
 #include "taskbar.hpp"
 #include "update.hpp"
@@ -10,9 +11,11 @@
 namespace quota {
 constexpr UINT TrayMessage = WM_APP + 12;
 constexpr UINT TraySettings = 40001, TrayExit = 40002;
-enum class WidgetKind { Codex, DeepSeek };
+enum class WidgetKind { Codex, DeepSeek, Antigravity };
 HMONITOR fullscreenMonitorForWindow(HWND window);
 Layout deepSeekLayout(const DeepSeekState &state, const Settings &settings, int dpi, int available);
+Layout antigravityLayout(const AntigravityState &state, const Settings &settings, int dpi, int available);
+void paintAntigravity(Surface &image, const AntigravityState &state, const Settings &settings, bool hover);
 std::optional<int64_t> deepSeekPrimaryBalance(const DeepSeekState &state);
 // Downward slide transition for the widget's balance and spend numbers: the old
 // value fades out moving down while the new value fades in from above.
@@ -87,6 +90,7 @@ struct Overlay {
     void tick(const POINT *simulatedPointer = nullptr);
     void showDetails(const fs::path &capture = {});
     void showDeepSeekDetails(const fs::path &capture = {});
+    void showAntigravityDetails(const fs::path &capture = {});
     void hideDetails();
     void presentDetails(std::unique_ptr<Surface> image, int left, int top);
     static LRESULT CALLBACK procedure(HWND, UINT, WPARAM, LPARAM);
@@ -115,10 +119,12 @@ struct Application {
     bool quotaHistorySaveError = false;
     void flushQuotaHistory(bool final = false);
     DeepSeekState deepseek;
+    AntigravityState antigravity;
     std::vector<std::unique_ptr<Overlay>> overlays;
     std::unique_ptr<SettingsWindow> settingsWindow;
     std::thread worker;
     std::thread deepSeekWorker;
+    std::thread antigravityWorker;
     std::thread taskbarWorker;
     std::vector<TaskbarSpace> taskbarSpaces;
     HMONITOR fullscreenMonitor = nullptr;
@@ -129,31 +135,44 @@ struct Application {
     std::atomic<bool> stopping{false};
     bool refreshRequested = false;
     bool deepSeekRefreshRequested = false;
+    bool antigravityRefreshRequested = false;
     std::atomic<int64_t> deepSeekRevealAt{0};
     std::string deepSeekKeyFilter;  // empty = all API keys
     bool harnessActive = false; // Component active: running Harness or standalone balance mode.
     int harnessSession = 0;
     std::shared_ptr<std::atomic<bool>> deepSeekSessionStop = std::make_shared<std::atomic<bool>>(true);
+    bool antigravityActive = false;
+    int antigravitySession = 0;
+    std::shared_ptr<std::atomic<bool>> antigravitySessionStop = std::make_shared<std::atomic<bool>>(true);
     int generation = 0;
     HANDLE quitEvent = nullptr;
     bool preview = false;
     bool testing = false;
     std::function<bool()> desktopProbe = desktopRunning;
     std::function<bool()> harnessProbe = harnessRunning;
+    std::function<bool()> antigravityProcessProbe = antigravityRunning;
     std::function<HWND(HMONITOR)> taskbarProbe = taskbarWindow;
     std::function<bool()> dragMotionProbe = motionEnabled;
     bool fakeRpc = false; // Only enabled by in-process integration checks.
     std::function<DeepSeekState(std::atomic<bool> &)> deepSeekProbe = [](std::atomic<bool> &stop) {
         return readDeepSeek(deepSeekCredential(), stop);
     };
+    std::function<AntigravityState(const std::wstring &, std::atomic<bool> &)> antigravityProbe =
+        [](const std::wstring &configuredPath, std::atomic<bool> &stop) {
+            return readAntigravity(findAgy(configuredPath), stop);
+        };
     fs::file_time_type settingsWrite{};
     Application(bool previewMode = false, bool test = false);
     ~Application();
     void runWorker();
     void runDeepSeekWorker();
+    void runAntigravityWorker();
     void checkHarness(bool force = false);
+    void checkAntigravity(bool force = false);
     void refreshDeepSeek(bool reveal = false);
+    void refreshAntigravity();
     void applyDeepSeek(const DeepSeekUpdate &update);
+    void applyAntigravity(const AntigravityUpdate &update);
     void apply(const State &value);
     void rebuild();
     void checkTaskbars();
@@ -232,6 +251,7 @@ struct SettingsWindow {
     std::vector<HWND> controls;
     HWND styles = nullptr, scale = nullptr, opacitySlider = nullptr, iconOpacitySlider = nullptr, display = nullptr, path = nullptr, interval = nullptr;
     HWND deepSeekToken = nullptr, deepSeekInterval = nullptr;
+    HWND antigravityStyle = nullptr, antigravityScale = nullptr, antigravityPath = nullptr, antigravityInterval = nullptr;
     std::thread tokenWorker;
     std::atomic<bool> tokenStop{false}, tokenDone{false};
     PlatformTokenResult tokenResult;
