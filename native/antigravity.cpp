@@ -135,10 +135,18 @@ AntigravityState parseAntigravityUsage(const json &root, int64_t now) {
     const json *groupsNode = nullptr;
     if (root.contains("command") && root["command"].is_object()) {
         const auto &cmd = root["command"];
-        if (cmd.contains("data") && cmd["data"].is_object() && cmd["data"].contains("groups") &&
-            cmd["data"]["groups"].is_array())
-            groupsNode = &cmd["data"]["groups"];
+        if (cmd.contains("data") && cmd["data"].is_object()) {
+            const auto &dataNode = cmd["data"];
+            if (dataNode.contains("plan") && dataNode["plan"].is_string())
+                state.plan = dataNode["plan"].get<std::string>();
+            else if (dataNode.contains("tier") && dataNode["tier"].is_string())
+                state.plan = dataNode["tier"].get<std::string>();
+            if (dataNode.contains("groups") && dataNode["groups"].is_array())
+                groupsNode = &dataNode["groups"];
+        }
     } else if (root.contains("groups") && root["groups"].is_array()) {
+        if (root.contains("plan") && root["plan"].is_string())
+            state.plan = root["plan"].get<std::string>();
         groupsNode = &root["groups"];
     }
     if (!groupsNode) {
@@ -188,6 +196,52 @@ AntigravityState parseAntigravityUsage(const json &root, int64_t now) {
     return state;
 }
 
+std::vector<wchar_t> buildChildEnvironmentBlock(const wchar_t *baseBlock, const std::wstring &key,
+                                                const std::wstring &value) {
+    std::vector<std::wstring> special;
+    std::vector<std::wstring> regular;
+    const std::wstring targetKey = lowerWide(key);
+
+    if (baseBlock) {
+        const wchar_t *p = baseBlock;
+        while (*p != L'\0') {
+            std::wstring entry(p);
+            p += entry.size() + 1;
+            if (!entry.empty() && entry[0] == L'=') {
+                // 保留 Windows 盘符当前目录隐藏变量（如 =C:=C:\...），置于环境块最前
+                special.push_back(std::move(entry));
+                continue;
+            }
+            size_t eq = entry.find(L'=');
+            if (eq != std::wstring::npos && lowerWide(entry.substr(0, eq)) == targetKey) continue;
+            regular.push_back(std::move(entry));
+        }
+    }
+
+    if (!key.empty()) regular.push_back(key + L"=" + value);
+
+    // Windows 要求 Unicode 环境块按变量名不区分大小写排序
+    std::sort(regular.begin(), regular.end(), [](const std::wstring &a, const std::wstring &b) {
+        size_t ea = a.find(L'='), eb = b.find(L'=');
+        std::wstring ka = lowerWide(ea == std::wstring::npos ? a : a.substr(0, ea));
+        std::wstring kb = lowerWide(eb == std::wstring::npos ? b : b.substr(0, eb));
+        return ka < kb;
+    });
+
+    std::vector<wchar_t> block;
+    auto appendAll = [&](const std::vector<std::wstring> &items) {
+        for (const auto &item : items) {
+            block.insert(block.end(), item.begin(), item.end());
+            block.push_back(L'\0');
+        }
+    };
+    appendAll(special);
+    appendAll(regular);
+    if (block.empty()) block.push_back(L'\0');
+    block.push_back(L'\0');
+    return block;
+}
+
 static std::string runAgyUsageCommand(const fs::path &agyPath, std::atomic<bool> &stop) {
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE readPipe = nullptr, writePipe = nullptr;
@@ -204,10 +258,18 @@ static std::string runAgyUsageCommand(const fs::path &agyPath, std::atomic<bool>
     si.hStdOutput = writePipe;
     si.hStdError = nulErr != INVALID_HANDLE_VALUE ? nulErr : writePipe;
 
+    // 禁用 agy.exe 内置 15 分钟自动更新：其后台更新子进程启动时未带 CREATE_NO_WINDOW，
+    // 在 Windows 下会弹出可见的黑色终端窗口；且 agy.exe 严格校验字符串 "true"（"1" 无效）。
+    LPWCH rawEnv = GetEnvironmentStringsW();
+    std::vector<wchar_t> envBlock =
+        buildChildEnvironmentBlock(rawEnv, L"AGY_CLI_DISABLE_AUTO_UPDATE", L"true");
+    if (rawEnv) FreeEnvironmentStringsW(rawEnv);
+
     std::wstring cmd = quote(agyPath.wstring()) + L" usage --json";
     PROCESS_INFORMATION pi{};
     BOOL ok = CreateProcessW(agyPath.c_str(), cmd.data(), nullptr, nullptr, TRUE,
-                             CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &si, &pi);
+                             CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                             envBlock.data(), nullptr, &si, &pi);
     CloseHandle(writePipe);
     if (nulIn != INVALID_HANDLE_VALUE) CloseHandle(nulIn);
     if (nulErr != INVALID_HANDLE_VALUE) CloseHandle(nulErr);

@@ -91,9 +91,9 @@ void SettingsWindow::sharedUsageClick(float x,float y){
 }
 void SettingsWindow::drawSharedUsage(Graphics &g,const GlassPalette &c){
  usageView.hits.clear();float w=float(contentWidth)-14;auto green=parseColor(draft.hourColor,c.focus),blue=parseColor(draft.weekColor,c.focus);
- drawHeading(g,L"Codex 用量",RectF(0,0,w-220,38),27,c.ink);
+ drawCodexHeaderTabs(g,c);
  auto received=sharedUsage.value("updatedAt",std::string());auto caption=received.empty()?L"等待共享统计":(usageSource=="*"?L"接收 ":L"上报 ")+timeLabel(parseUsageTime(received));
- drawUiText(g,caption+((simulatedGlass||app->testing||app->preview)?L" · 模拟数据":L""),RectF(234,42,w-234,24),13,c.secondary);
+ drawUiText(g,caption+((simulatedGlass||app->testing||app->preview)?L" · 模拟数据":L""),RectF(186,49,std::max(80.f,w-380.f),22),12.5f,c.secondary);
  if(!sharedUsage.value("available",false)){drawUiText(g,L"尚未收到此来源的统计。请检查“多设备同步”的连接状态。",RectF(0,132,w,60),14,c.secondary);return;}
  auto total=sharedUsage["totals"];bool expired=sharedUsage.value("periodExpired",false);const wchar_t *labels[]={L"API 等价费用估算",L"Codex Token",L"已同步会话"};std::wstring values[]={expired?L"—":money(total),expired?L"等待上报":tokens(n(total,"tokens")),!expired&&sharedUsage.value("sessionDetailsAvailable",false)?std::to_wstring(sharedUsage.value("sessionCount",0)):L"—"};
  for(int i=0;i<3;++i){drawUiText(g,labels[i],RectF(w*i/3,128,w/3-10,22),12,c.secondary);drawUiText(g,values[i],RectF(w*i/3,150,w/3-10,43),29,c.ink,true);}
