@@ -292,6 +292,7 @@ int selfTests(const fs::path &output) {
     fs::remove(fixture);
     checks += uninstallTests(log);
     checks += deepSeekTests(log);
+    checks += antigravityTests(log);
     checks += analyticsTests(log, output.parent_path() / L"analytics-fixtures");
     const std::string digest(64, 'a');
     json asset{{"name", "CodexQuotaBar-v0.3.10-Setup.exe"}, {"size", 123},
@@ -619,7 +620,7 @@ static int runUiTests(const fs::path &dir, bool liveGlass) {
         settings.draw(image.dc, true);
         GdiFlush();
         std::vector<BYTE> pixels;
-        for (int y = settings.px(418); y < settings.px(480); ++y)
+        for (int y = settings.px(484); y < settings.px(546); ++y)
             pixels.insert(pixels.end(), image.pixels + y * image.width * 4,
                           image.pixels + (y + 1) * image.width * 4);
         return pixels;

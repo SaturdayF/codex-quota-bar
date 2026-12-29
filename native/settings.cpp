@@ -10,6 +10,7 @@ enum {
     NavDeepSeek,
     NavAnalytics,
     NavHub,
+    NavAntigravity,
     Save = 110,
     Cancel,
     Style = 200,
@@ -49,7 +50,15 @@ enum {
     DeepSeekAlwaysShow,
     DeepSeekBadge,
     DeepSeekFlash = 271,
-    DeepSeekLogin = PlatformLoginButton
+    DeepSeekLogin = PlatformLoginButton,
+    AntigravityEnabled = 280,
+    AntigravityAlwaysShow,
+    AntigravityStyle,
+    AntigravityScale,
+    AntigravityPath,
+    AntigravityBrowse,
+    AntigravityInterval,
+    AntigravityRefresh
 };
 static std::wstring controlText(HWND w) {
     int n = GetWindowTextLengthW(w);
@@ -330,7 +339,9 @@ static void registerSettingsClass(const wchar_t *name, WNDPROC proc) {
 }
 static bool isToggle(int id) {
     return id == Letters || id == Remaining || id == Percent || id == Animate || id == Startup ||
-           id == ShowHour || id == ShowWeek || id == DeepSeekEnabled || id == DeepSeekAlwaysShow || id == DeepSeekBadge || id == DeepSeekFlash || id == AvoidIcons;
+           id == ShowHour || id == ShowWeek || id == DeepSeekEnabled || id == DeepSeekAlwaysShow ||
+           id == DeepSeekBadge || id == DeepSeekFlash || id == AvoidIcons ||
+           id == AntigravityEnabled || id == AntigravityAlwaysShow;
 }
 SettingsWindow::SettingsWindow(Application *a, HMONITOR requested)
     : app(a), draft(a->settings), startup(startupEnabled()) {
@@ -366,12 +377,14 @@ SettingsWindow::SettingsWindow(Application *a, HMONITOR requested)
     font = CreateFontW(-px(15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                        CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
     createControls();
-    selectPage(0);
+    selectPage(4);
     SetTimer(window, 1, 16, nullptr);
 }
 SettingsWindow::~SettingsWindow() {
     usageCancel = true;
     if (usageTask.valid()) { try { usageTask.get(); } catch (...) {} }
+    agyUsageCancel = true;
+    if (agyUsageTask.valid()) { try { agyUsageTask.get(); } catch (...) {} }
     quotaPopup.reset();
     updateCancel = true;
     if (updateDownload.valid()) {
@@ -404,7 +417,8 @@ void SettingsWindow::createControls() {
     button(L"常规", NavGeneral, -1);
     button(L"高级", NavAdvanced, -1);
     button(L"DeepSeek 相关设置", NavDeepSeek, -1);
-    button(L"Codex 用量", NavAnalytics, -1);
+    button(L"Antigravity", NavAntigravity, -1);
+    button(L"Codex", NavAnalytics, -1);
     button(L"多设备同步", NavHub, -1);
     button(L"保存更改", Save, -1);
     button(L"取消", Cancel, -1);
@@ -495,6 +509,26 @@ void SettingsWindow::createControls() {
     button(L"打开 DeepSeek 平台", DeepSeekPlatform, 3);
     button(L"凭证填写说明", DeepSeekHelp, 3);
     button(L"一键获取凭证", DeepSeekLogin, 3);
+    button(L"自动跟随 Antigravity", AntigravityEnabled, 6);
+    button(L"未启动时也显示余量", AntigravityAlwaysShow, 6);
+    antigravityStyle = control(L"COMBOBOX", L"", AntigravityStyle, 6, CBS_DROPDOWNLIST | WS_VSCROLL);
+    for (const auto &n : AntigravityStyleNames)
+        SendMessageW(antigravityStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(n.c_str()));
+    SendMessageW(antigravityStyle, CB_SETCURSEL, antigravityStyleIndex(draft.antigravityStyle), 0);
+    antigravityScale = control(TRACKBAR_CLASSW, L"显示大小", AntigravityScale, 6, TBS_NOTICKS | TBS_HORZ);
+    SendMessageW(antigravityScale, TBM_SETRANGE, TRUE, MAKELPARAM(60, 140));
+    SendMessageW(antigravityScale, TBM_SETPOS, TRUE, int(std::round(draft.antigravityScale * 100)));
+    antigravityPath = control(L"EDIT", draft.antigravityPath.c_str(), AntigravityPath, 6, ES_AUTOHSCROLL);
+    SendMessageW(antigravityPath, EM_SETCUEBANNER, 0, reinterpret_cast<LPARAM>(L"留空自动查找 agy.exe"));
+    button(L"浏览…", AntigravityBrowse, 6);
+    antigravityInterval = control(L"COMBOBOX", L"", AntigravityInterval, 6, CBS_DROPDOWNLIST);
+    const wchar_t *agyIntervals[] = {L"1 分钟", L"2 分钟", L"5 分钟", L"10 分钟"};
+    for (int i = 0; i < 4; ++i) {
+        SendMessageW(antigravityInterval, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(agyIntervals[i]));
+        if (draft.antigravityInterval == AntigravityIntervals[i])
+            SendMessageW(antigravityInterval, CB_SETCURSEL, i, 0);
+    }
+    button(L"立即刷新", AntigravityRefresh, 6);
     path = control(L"EDIT", draft.codexPath.c_str(), Path, 2, ES_AUTOHSCROLL);
     SendMessageW(path, EM_SETCUEBANNER, 0, reinterpret_cast<LPARAM>(L"自动查找 Codex CLI"));
     button(L"浏览…", Browse, 2);
@@ -554,7 +588,9 @@ void SettingsWindow::layout() {
     // redraw does not stop native child controls from repainting during moves.
     for (HWND ctrl : controls) {
         int ownerPage = int(reinterpret_cast<INT_PTR>(GetPropW(ctrl, L"QuotaPage"))) - 2;
-        if (ownerPage >= 0 && ownerPage != page && (GetWindowLongPtrW(ctrl, GWL_STYLE) & WS_VISIBLE)) {
+        bool active = (ownerPage == page) || (page == 4 && codexTab == 1 && ownerPage == 0);
+        if (page == 4 && codexTab == 1 && ownerPage == 4) active = false;
+        if (ownerPage >= 0 && !active && (GetWindowLongPtrW(ctrl, GWL_STYLE) & WS_VISIBLE)) {
             SendMessageW(ctrl, WM_CANCELMODE, 0, 0);
             SetWindowPos(ctrl, nullptr, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW | SWP_NOREDRAW);
@@ -569,8 +605,14 @@ void SettingsWindow::layout() {
     GetClientRect(viewport, &c);
     contentWidth = int(c.right * 96. / dpi);
     contentHeight = int(c.bottom * 96. / dpi);
-    if(page==4){if(usageSource.empty())usageView.prepare(usageReport);else prepareSharedUsage();usageView.groupPage=std::clamp(usageView.groupPage,0,std::max(0,(int(usageView.groups.size())-1)/5));}
-    int needed = pageHeight = page == 5 ? 1640 : page == 4 ? usagePageHeight(usageView,usageReport)+(usageSource.empty()?0:30+SharedHeatmapHeight) : page == 0 ? 836 : page == 1 ? 620 : page == 3 ? 748 : 672;
+    if(page==4&&codexTab==0){if(usageSource.empty())usageView.prepare(usageReport);else prepareSharedUsage();usageView.groupPage=std::clamp(usageView.groupPage,0,std::max(0,(int(usageView.groups.size())-1)/5));}
+    if(page==6&&antigravityTab==0){agyUsageView.prepare(agyUsageReport);agyUsageView.groupPage=std::clamp(agyUsageView.groupPage,0,std::max(0,(int(agyUsageView.groups.size())-1)/5));}
+    int needed = pageHeight = page == 5 ? 1640
+                              : page == 4 ? (codexTab == 1 ? 904 : usagePageHeight(usageView, usageReport) + (usageSource.empty() ? 0 : 30 + SharedHeatmapHeight))
+                              : page == 1 ? 620
+                              : page == 3 ? 748
+                              : page == 6 ? (antigravityTab == 0 ? antigravityUsagePageHeight(agyUsageView, agyUsageReport) : 746)
+                              : 672;
     scroll = std::clamp(scroll, 0, std::max(0, needed - contentHeight));
     contentWidth = int(std::max(1, int(c.right) - px(14)) * 96. / dpi);
     SetWindowPos(content, nullptr, 0, -px(scroll), std::max(1, int(c.right) - px(14)), std::max<int>(c.bottom, px(needed)),
@@ -580,14 +622,18 @@ void SettingsWindow::layout() {
     auto place = [&](int id, double x, double y, double ww, double hh) {
         HWND ctrl = GetDlgItem(content, id);
         int ownerPage = int(reinterpret_cast<INT_PTR>(GetPropW(ctrl, L"QuotaPage"))) - 2;
-        if (ownerPage == page) {
+        bool matches = (ownerPage == page) || (page == 4 && codexTab == 1 && ownerPage == 0);
+        if (page == 4 && codexTab == 1 && ownerPage == 4) matches = false;
+        if (matches) {
             bool visible = id != UsageClear || usageView.selectedDay || !usageView.project.empty();
             if(id==UsagePrevious||id==UsageNext)visible=usageView.groups.size()>5;
             placements.push_back({ctrl,px(x),px(y),px(ww),px(hh),visible});
         }
     };
     int right = contentWidth - 224;
-    const int navigationOrder[] = {0,1,4,5,2,3};
+    // 原「外观」已合并至「Codex」页，左侧导航栏精简为 6 项
+    ShowWindow(GetDlgItem(window, NavAppearance), SW_HIDE);
+    const int navigationOrder[] = {4,1,5,2,3,6};
     for (int i = 0; i < 6; ++i)
         SetWindowPos(GetDlgItem(window, NavAppearance + navigationOrder[i]), nullptr, px(15), px(82 + CaptionHeight + i * 43), px(166), px(38),
                      SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS);
@@ -595,19 +641,19 @@ void SettingsWindow::layout() {
                  SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS);
     SetWindowPos(GetDlgItem(window, Cancel), nullptr, w - px(256), h - px(58), px(96), px(36),
                  SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS);
-    place(AppearanceMode, right + 52, 8, 158, 110);
-    place(Style, right, 89, 210, 280);
-    place(Scale, right - 24, 153, 180, 32);
-    place(HourColor, contentWidth - 292, 212, 80, 32);
-    place(WeekColor, contentWidth - 205, 212, 76, 32);
-    place(ResetColors, contentWidth - 122, 212, 108, 32);
-    place(Letters, contentWidth - 60, 518, 44, 26);
-    place(Remaining, contentWidth - 60, 584, 44, 26);
-    place(Percent, contentWidth - 60, 650, 44, 26);
-    place(Animate, contentWidth - 60, 716, 44, 26);
-    place(BackgroundOpacity, right - 24, 279, 180, 32);
-    place(IconOpacity, right - 24, 345, 180, 32);
-    place(Demo, 0, 782, 122, 34);
+    place(AppearanceMode, right + 52, 89, 158, 110);
+    place(Style, right, 155, 210, 280);
+    place(Scale, right - 24, 219, 180, 32);
+    place(HourColor, contentWidth - 292, 278, 80, 32);
+    place(WeekColor, contentWidth - 205, 278, 76, 32);
+    place(ResetColors, contentWidth - 122, 278, 108, 32);
+    place(BackgroundOpacity, right - 24, 345, 180, 32);
+    place(IconOpacity, right - 24, 411, 180, 32);
+    place(Letters, contentWidth - 60, 584, 44, 26);
+    place(Remaining, contentWidth - 60, 650, 44, 26);
+    place(Percent, contentWidth - 60, 716, 44, 26);
+    place(Animate, contentWidth - 60, 782, 44, 26);
+    place(Demo, 0, 848, 122, 34);
     place(Display, right - 20, 89, 230, 300);
     place(Startup, contentWidth - 60, 155, 44, 26);
     place(ShowHour, contentWidth - 60, 221, 44, 26);
@@ -633,17 +679,25 @@ void SettingsWindow::layout() {
     place(DeepSeekClear, contentWidth - 124, 527, 110, 34);
     place(DeepSeekPlatform, contentWidth - 194, 275, 180, 28);
     place(DeepSeekHelp, contentWidth - 164, 307, 150, 26);
-    place(UsageExport,contentWidth-230,82,100,30);place(UsageImport,contentWidth-120,82,100,30);
-    place(UsageSource,0,40,220,260);place(UsageAll,186,82,84,30);
-    place(UsageSeven,0,82,84,30); place(UsageThirty,90,82,90,30);
-    place(UsageQuota,contentWidth-110,0,96,32); place(UsageRefresh,contentWidth-212,0,94,32);
-    place(UsageCost,contentWidth-(usageSource.empty()?306:160),247,65,28); place(UsageTokens,contentWidth-(usageSource.empty()?235:89),247,65,28);
-    place(UsageDay,contentWidth-160,247,65,28); place(UsageHour,contentWidth-89,247,75,28);
+    place(AntigravityEnabled, contentWidth - 60, 89, 44, 26);
+    place(AntigravityAlwaysShow, contentWidth - 60, 155, 44, 26);
+    place(AntigravityStyle, right - 10, 221, 220, 240);
+    place(AntigravityScale, right - 24, 285, 180, 32);
+    place(AntigravityPath, 0, 490, contentWidth - 112, 30);
+    place(AntigravityBrowse, contentWidth - 100, 489, 86, 32);
+    place(AntigravityInterval, contentWidth - 164, 557, 150, 220);
+    place(AntigravityRefresh, contentWidth - 124, 623, 110, 34);
+    place(UsageExport,contentWidth-192,84,86,28);place(UsageImport,contentWidth-98,84,84,28);
+    place(UsageSource,0,44,175,260);place(UsageAll,180,84,78,28);
+    place(UsageSeven,0,84,82,28); place(UsageThirty,88,84,86,28);
+    place(UsageQuota,contentWidth-192,44,88,30); place(UsageRefresh,contentWidth-96,44,82,30);
+    place(UsageCost,contentWidth-(usageSource.empty()?306:160),276,65,28); place(UsageTokens,contentWidth-(usageSource.empty()?235:89),276,65,28);
+    place(UsageDay,contentWidth-160,276,65,28); place(UsageHour,contentWidth-89,276,75,28);
     place(UsageRange24,0,284,78,28);place(UsageRange7,86,284,68,28);place(UsageRange30,162,284,76,28);
-    const int sharedOffset=usageSource.empty()?0:SharedHeatmapHeight;
-    place(UsageModels,0,728+sharedOffset,64,30); place(UsageProjects,72,728+sharedOffset,64,30);
-    place(UsageSessions,144,728+sharedOffset,64,30); place(UsageAccounts,216,728+sharedOffset,64,30);
-    place(UsageClear,contentWidth-110,728+sharedOffset,96,30);
+    const int groupRowY = usageSource.empty() ? 678 : (727 + SharedHeatmapHeight);
+    place(UsageModels,0,groupRowY,64,28); place(UsageProjects,72,groupRowY,64,28);
+    place(UsageSessions,144,groupRowY,64,28); place(UsageAccounts,216,groupRowY,64,28);
+    place(UsageClear,contentWidth-110,groupRowY,96,28);
     place(700,0,116,contentWidth-14,34);place(701,0,198,contentWidth-14,32);
     place(702,0,280,160,32);place(703,0,362,contentWidth-158,32);place(705,contentWidth-146,362,132,32);
     int deviceColumn=(contentWidth-26)/2;
@@ -651,10 +705,13 @@ void SettingsWindow::layout() {
     place(706,0,504,160,34);
     auto hubMode=int(SendDlgItemMessageW(content,700,CB_GETCURSEL,0,0));EnableWindow(GetDlgItem(content,701),hubMode==1);EnableWindow(GetDlgItem(content,702),hubMode==2);EnableWindow(GetDlgItem(content,703),hubMode!=0);EnableWindow(GetDlgItem(content,705),hubMode!=0);
     place(707,172,504,110,34);place(708,0,1128,116,30);place(709,128,1128,104,30);place(710,244,1128,104,30);
-    place(UsagePrevious,contentWidth-202,usageRowsEnd(usageView)+6+sharedOffset,88,29);place(UsageNext,contentWidth-104,usageRowsEnd(usageView)+6+sharedOffset,88,29);
+    const int paginationY = usageSource.empty()
+        ? (usageRowsEnd(usageView) + 6)
+        : (802 + SharedHeatmapHeight + (sharedRows.empty() ? 88 : int(std::min<size_t>(5, sharedRows.size() - std::min(sharedRows.size(), size_t(usageView.groupPage) * 5))) * 57) + 6);
+    place(UsagePrevious,contentWidth-202,paginationY,88,29);place(UsageNext,contentWidth-104,paginationY,88,29);
     EnableWindow(GetDlgItem(content,UsagePrevious),usageView.groupPage>0);
-    EnableWindow(GetDlgItem(content,UsageNext),size_t((usageView.groupPage+1)*5)<usageView.groups.size());
-    for(auto &p:placements){int id=GetDlgCtrlID(p.window);if(id==UsageAll||(id>=UsageRange24&&id<=UsageRange30))p.visible=p.visible&&!usageSource.empty();if(!usageSource.empty()&&(id==UsageExport||id==UsageImport||id==UsageDay||id==UsageHour||id==UsageCost||id==UsageTokens))p.visible=false;}
+    EnableWindow(GetDlgItem(content,UsageNext),size_t((usageView.groupPage+1)*5)<(usageSource.empty()?usageView.groups.size():sharedRows.size()));
+    for(auto &p:placements){int id=GetDlgCtrlID(p.window);if(id==UsageAll||(id>=UsageRange24&&id<=UsageRange30))p.visible=p.visible&&!usageSource.empty();if(!usageSource.empty()&&(id==UsageExport||id==UsageImport||id==UsageDay||id==UsageHour||id==UsageCost||id==UsageTokens))p.visible=false;if(id>=AntigravityEnabled&&id<=AntigravityRefresh)p.visible=p.visible&&(antigravityTab==1);}
     UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS | SWP_SHOWWINDOW;
     HDWP batch = BeginDeferWindowPos(int(placements.size()));
     for (auto &p : placements)
@@ -706,14 +763,20 @@ void SettingsWindow::scrollTo(int value) {
     RedrawWindow(viewport, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 void SettingsWindow::selectPage(int index) {
-    if (index < 0 || index > 5) return;
-    page = index;
+    if (index < 0 || index > 6) return;
+    if (index == 0) {
+        page = 4;
+        codexTab = 1;
+    } else {
+        page = index;
+    }
     scroll = 0;
     wheelRemainder = 0;
     closePalette();
-    for (HWND combo : {styles, display, interval, deepSeekInterval, GetDlgItem(content, AppearanceMode)}) SendMessageW(combo, CB_SHOWDROPDOWN, FALSE, 0);
+    for (HWND combo : {styles, display, interval, deepSeekInterval, antigravityStyle, antigravityInterval, GetDlgItem(content, AppearanceMode), GetDlgItem(content, UsageSource)}) SendMessageW(combo, CB_SHOWDROPDOWN, FALSE, 0);
     layout();
-    if (page == 4 && !usageReport.updated) startUsageScan();
+    if (page == 4 && codexTab == 0 && !usageReport.updated) startUsageScan();
+    if (page == 6 && antigravityTab == 0 && !agyUsageReport.updated) startAntigravityUsageScan();
 }
 void SettingsWindow::reveal(HMONITOR requested) {
     if (IsIconic(window))
@@ -769,39 +832,35 @@ void SettingsWindow::draw(HDC dc, bool inner) {
             g.FillRectangle(&b, RectF(0, 0, 196, float(rect.bottom / d)));
             g.Restore(saved);
             drawHeading(g, L"设置", RectF(26, 22 + CaptionHeight, 150, 44), 29, ink);
-            if (page == 4 && simulatedGlass) drawUiText(g, L"模拟数据", RectF(218,8,160,22),11,muted);
+            if (((page == 4 && codexTab == 0) || (page == 6 && antigravityTab == 0)) && simulatedGlass) drawUiText(g, L"模拟数据", RectF(218,8,160,22),11,muted);
             drawUiText(g, L"Codex Quota Bar\n" + std::wstring(Version), RectF(24, rect.bottom / d - 80, 155, 58), 14, muted);
             Pen line(colors.border, 0);
             g.DrawLine(&line, 196.f, 0.f, 196.f, float(rect.bottom / d));
             g.DrawLine(&line, 218.f, rect.bottom / d - 78, rect.right / d - 28, rect.bottom / d - 78);
         } else {
-            if (page == 5) { drawHub(g,colors); } else if (page == 4) { drawUsage(g, colors); } else {
-            const wchar_t *headings[] = {L"外观", L"常规", L"高级", L"DeepSeek 相关设置"};
-            const wchar_t *subtitles[] = {L"调整任务栏组件的显示方式。",
-                                          L"管理显示屏幕，以及应用的启动与退出。",
-                                          L"配置额度读取来源，或手动刷新额度。",
-                                          L"可随 Harness 启停，也可独立显示余额。"};
-            drawHeading(g, headings[page], RectF(0, 0, float(contentWidth), 40), 27, ink);
-            drawUiText(g, subtitles[page], RectF(0, 43, float(contentWidth), 26), 14, muted);
+            if (page == 5) { drawHub(g,colors); } else if (page == 4 && codexTab == 0) { drawUsage(g, colors); } else if (page == 6) { drawAntigravityPage(g, colors); } else {
             auto row = [&](float y, const wchar_t *title, const wchar_t *description, float reserve = 240) {
                 drawUiText(g, title, RectF(0, y, float(contentWidth) - reserve, 25), 16, ink);
                 drawUiText(g, description, RectF(0, y + 25, float(contentWidth) - reserve, 25), 14, muted);
                 Pen p(colors.border, 0);
                 g.DrawLine(&p, 0.f, y + 59, float(contentWidth) - 14, y + 59);
             };
-            if (page == 0) {
-                row(82, L"任务栏样式", L"选择额度的呈现方式。");
-                row(148, L"显示大小", L"整体缩放，过大时适配任务栏高度。");
+            if (page == 4 && codexTab == 1) {
+                drawCodexHeaderTabs(g, colors);
+                drawUiText(g, L"调整 Codex 任务栏组件的样式、配色与界面主题。", RectF(0, 43, float(contentWidth), 26), 14, muted);
+                row(82, L"界面主题", L"切换浅色与深色模式，实时应用至设置与浮窗。");
+                row(148, L"任务栏样式", L"选择额度的呈现方式。");
+                row(214, L"显示大小", L"整体缩放，过大时适配任务栏高度。");
                 drawUiText(g, std::to_wstring(int(std::round(draft.scale * 100))) + L"%",
-                         RectF(contentWidth - 70.f, 151, 56, 32), 13, muted, false, true);
-                row(214, L"图标颜色", L"分别选择两种额度的颜色。", 310);
-                row(274, L"底色不透明度", L"适用于两个组件，0% 为透明。");
+                         RectF(contentWidth - 70.f, 217, 56, 32), 13, muted, false, true);
+                row(280, L"图标颜色", L"分别选择两种额度的颜色。", 310);
+                row(340, L"底色不透明度", L"适用于各任务栏组件，0% 为透明。");
                 drawUiText(g, std::to_wstring(draft.backgroundOpacity) + L"%",
-                           RectF(contentWidth - 70.f, 277, 56, 32), 13, muted, false, true);
-                row(340, L"Codex 图标不透明度", L"调节额度图形和数字，最低 10%。");
-                drawUiText(g, std::to_wstring(draft.iconOpacity) + L"%",
                            RectF(contentWidth - 70.f, 343, 56, 32), 13, muted, false, true);
-                glassControl(g, RectF(.5f, 418, contentWidth - 15.f, 62), 1, colors);
+                row(406, L"Codex 图标不透明度", L"调节额度图形和数字，最低 10%。");
+                drawUiText(g, std::to_wstring(draft.iconOpacity) + L"%",
+                           RectF(contentWidth - 70.f, 409, 56, 32), 13, muted, false, true);
+                glassControl(g, RectF(.5f, 484, contentWidth - 15.f, 62), 1, colors);
                 Quotas q;
                 q.hour = WindowQuota{68, 0};
                 q.week = WindowQuota{27, 0};
@@ -812,20 +871,31 @@ void SettingsWindow::draw(HDC dc, bool inner) {
                     previewStart < 0 ? 1 : std::clamp((GetTickCount64() - previewStart) / 1200., 0., 1.);
                 double progress = 1 - std::pow(1 - t, 3);
                 if (!visible.count())
-                    drawUiText(g, L"已隐藏所有额度", RectF(0, 430, contentWidth - 14.f, 36),
+                    drawUiText(g, L"已隐藏所有额度", RectF(0, 496, contentWidth - 14.f, 36),
                                14, muted, false, true);
                 else {
-                    RectF bounds((contentWidth - 14 - layout.width) / 2.f, 418 + (62 - layout.height) / 2.f,
+                    RectF bounds((contentWidth - 14 - layout.width) / 2.f, 484 + (62 - layout.height) / 2.f,
                                  float(layout.width), float(layout.height));
                     drawWidgetBackground(g, bounds, preview, !draft.darkAppearance, false);
                     drawWidget(g, bounds, q, preview, false, !draft.darkAppearance, progress, progress);
                 }
-                drawUiText(g, L"预览使用模拟数据", RectF(0, 482, float(contentWidth), 24), 12, muted);
-                row(512, L"仪表中间显示 H 和 W", L"H 表示 5 小时额度，W 表示周额度。", 110);
-                row(578, L"在图标上展示余量", L"关闭后保持完整纯色图形；按样式分别保存。", 110);
-                row(644, L"显示百分号", L"关闭后只显示数字；按样式分别保存。", 110);
-                row(710, L"启动与额度重置动画", L"图形渐满；纯数字从 0 递增至真实值。", 110);
-            } else if (page == 1) {
+                drawUiText(g, L"预览使用模拟数据", RectF(0, 548, float(contentWidth), 24), 12, muted);
+                row(578, L"仪表中间显示 H 和 W", L"H 表示 5 小时额度，W 表示周额度。", 110);
+                row(644, L"在图标上展示余量", L"关闭后保持完整纯色图形；按样式分别保存。", 110);
+                row(710, L"显示百分号", L"关闭后只显示数字；按样式分别保存。", 110);
+                row(776, L"启动与额度重置动画", L"图形渐满；纯数字从 0 递增至真实值。", 110);
+            } else {
+            const wchar_t *headings[] = {L"外观", L"常规", L"高级", L"DeepSeek 相关设置", L"", L"", L"Antigravity"};
+            const wchar_t *subtitles[] = {L"调整任务栏组件的显示方式。",
+                                          L"管理显示屏幕，以及应用的启动与退出。",
+                                          L"配置额度读取来源，或手动刷新额度。",
+                                          L"可随 Harness 启停，也可独立显示余额。",
+                                          L"",
+                                          L"",
+                                          L"通过本机 agy CLI 读取 Gemini 与 Claude/GPT 剩余额度。"};
+            drawHeading(g, headings[page], RectF(0, 0, float(contentWidth), 40), 27, ink);
+            drawUiText(g, subtitles[page], RectF(0, 43, float(contentWidth), 26), 14, muted);
+            if (page == 1) {
                 row(82, L"显示屏幕", L"选择任务栏组件出现的位置。");
                 row(148, L"随 Windows 登录启动", L"启动轻量监听器，自动跟随应用。", 110);
                 row(214, L"显示 5 小时额度", L"默认 Plus 显示，Pro 系列隐藏。", 110);
@@ -849,7 +919,7 @@ void SettingsWindow::draw(HDC dc, bool inner) {
                 row(530, L"软件更新", version.c_str());
                 drawUiText(g, L"通过本机 Codex 读取，不保存登录信息。", RectF(0, 615, float(contentWidth), 32),
                          14, muted);
-            } else {
+            } else if (page == 3) {
                 row(82, L"自动跟随 DeepSeekHarness", L"Harness 运行时自动显示并刷新。", 110);
                 row(148, L"未启动时也显示余额", L"默认关闭；开启后独立显示并刷新余额和账单。", 110);
                 row(214, L"显示 DSH 图标", L"关闭后仅显示余额和当日消费，组件自动缩短。", 110);
@@ -862,6 +932,7 @@ void SettingsWindow::draw(HDC dc, bool inner) {
                 row(520, L"本机登录态", clearDeepSeekCredentials ? L"保存后将清除原凭证，可填写新凭证替换。" : L"留空保留原凭证，清除在保存后生效。", 150);
                 drawUiText(g, L"北京时间 UTC+8 · 平台账单可能延迟更新。", RectF(0, 596, float(contentWidth), 26), 13, muted);
                 drawUiText(g, L"平台登录态保存在本机 Windows 凭据管理器。", RectF(0, 629, float(contentWidth), 26), 12, muted);
+            }
             }
             }
         }
@@ -878,7 +949,7 @@ void SettingsWindow::drawButton(const DRAWITEMSTRUCT &item) {
         bool disabled = (item.itemState & ODS_DISABLED) != 0;
         bool pressed = (item.itemState & ODS_SELECTED) != 0;
         bool hot = (item.itemState & ODS_HOTLIGHT) != 0 || GetPropW(item.hwndItem, L"VibrancyHover");
-        bool nav = id >= NavAppearance && id <= NavHub;
+        bool nav = id >= NavAppearance && id <= NavAntigravity;
         paintGlass(g, item.hwndItem, image.width, image.height);
         if (nav) {
             auto saved = g.Save();
@@ -902,6 +973,8 @@ void SettingsWindow::drawButton(const DRAWITEMSTRUCT &item) {
                            : id == DeepSeekAlwaysShow ? draft.deepSeekAlwaysShow
                            : id == DeepSeekBadge ? draft.deepSeekShowBadge
                            : id == DeepSeekFlash ? draft.deepSeekFlash
+                           : id == AntigravityEnabled ? draft.antigravityEnabled
+                           : id == AntigravityAlwaysShow ? draft.antigravityAlwaysShow
                            : id == AvoidIcons ? draft.avoidIcons
                                              : startup;
             drawPanel(g, area, area.Height / 2, enabled && !disabled ? colors.focus : colors.thumb, colors.border);
@@ -946,9 +1019,9 @@ void SettingsWindow::drawButton(const DRAWITEMSTRUCT &item) {
 void SettingsWindow::command(int id, int notice) {
     if (loading)
         return;
-    if (id != Style && id != AppearanceMode && id != 700 && id != UsageSource && notice != BN_CLICKED)
+    if (id != Style && id != AppearanceMode && id != 700 && id != UsageSource && id != AntigravityStyle && notice != BN_CLICKED)
         return;
-    if (id >= NavAppearance && id <= NavHub) {
+    if (id >= NavAppearance && id <= NavAntigravity) {
         selectPage(id - NavAppearance);
         return;
     }
@@ -992,6 +1065,40 @@ void SettingsWindow::command(int id, int notice) {
         break;
     case DeepSeekLogin:
         startPlatformToken();
+        break;
+    case AntigravityEnabled:
+        draft.antigravityEnabled = !draft.antigravityEnabled;
+        break;
+    case AntigravityAlwaysShow:
+        draft.antigravityAlwaysShow = !draft.antigravityAlwaysShow;
+        break;
+    case AntigravityStyle:
+        if (notice == CBN_SELCHANGE) {
+            int n = int(SendMessageW(antigravityStyle, CB_GETCURSEL, 0, 0));
+            if (n >= 0 && n < int(AntigravityStyleIds.size())) {
+                draft.antigravityStyle = AntigravityStyleIds[n];
+                InvalidateRect(content, nullptr, FALSE);
+            }
+        }
+        return;
+    case AntigravityBrowse: {
+        wchar_t file[32768]{};
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = window;
+        ofn.lpstrFile = file;
+        ofn.nMaxFile = 32768;
+        ofn.lpstrFilter = L"Antigravity CLI (agy.exe)\0agy.exe;*.exe\0所有文件 (*.*)\0*.*\0";
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+        if (GetOpenFileNameW(&ofn)) {
+            SetWindowTextW(antigravityPath, file);
+            draft.antigravityPath = file;
+            InvalidateRect(content, nullptr, FALSE);
+        }
+        return;
+    }
+    case AntigravityRefresh:
+        app->refreshAntigravity();
         break;
     case Cancel:
         SendMessageW(window, WM_CLOSE, 0, 0);
@@ -1202,6 +1309,17 @@ bool SettingsWindow::save() {
     }
     int deepInterval = int(SendMessageW(deepSeekInterval, CB_GETCURSEL, 0, 0));
     draft.deepSeekInterval = deepInterval == 1 ? 120 : deepInterval == 2 ? 300 : 60;
+    int agyStyle = int(SendMessageW(antigravityStyle, CB_GETCURSEL, 0, 0));
+    if (agyStyle >= 0 && agyStyle < int(AntigravityStyleIds.size()))
+        draft.antigravityStyle = AntigravityStyleIds[agyStyle];
+    int agyInt = int(SendMessageW(antigravityInterval, CB_GETCURSEL, 0, 0));
+    if (agyInt >= 0 && agyInt < 4)
+        draft.antigravityInterval = AntigravityIntervals[agyInt];
+    draft.antigravityPath = controlText(antigravityPath);
+    while (!draft.antigravityPath.empty() && iswspace(draft.antigravityPath.back()))
+        draft.antigravityPath.pop_back();
+    while (!draft.antigravityPath.empty() && iswspace(draft.antigravityPath.front()))
+        draft.antigravityPath.erase(0, 1);
     draft.codexPath = controlText(path);
     while (!draft.codexPath.empty() && iswspace(draft.codexPath.back()))
         draft.codexPath.pop_back();
@@ -1707,14 +1825,28 @@ LRESULT CALLBACK SettingsWindow::contentProcedure(HWND w, UINT msg, WPARAM wp, L
         return DefWindowProcW(w, msg, wp, lp);
     switch (msg) {
     case WM_MOUSELEAVE:
-        if(self->page==4)self->usageHover(-1,-1);
+        if (self->page == 4) {
+            if (self->codexHeaderHover(-1, -1)) InvalidateRect(w, nullptr, FALSE);
+            if (self->codexTab == 0) self->usageHover(-1, -1);
+        }
+        if (self->page == 6) self->antigravityPageHover(-1, -1);
         break;
     case WM_MOUSEMOVE:
-        if(self->page==4){TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,w,0};TrackMouseEvent(&track);}
-        if (self->page == 4) self->usageHover(GET_X_LPARAM(lp) * 96.f / self->dpi, GET_Y_LPARAM(lp) * 96.f / self->dpi);
+        if (self->page == 4 || self->page == 6) { TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, w, 0}; TrackMouseEvent(&track); }
+        if (self->page == 4) {
+            float mx = GET_X_LPARAM(lp) * 96.f / self->dpi, my = GET_Y_LPARAM(lp) * 96.f / self->dpi;
+            if (self->codexHeaderHover(mx, my)) InvalidateRect(w, nullptr, FALSE);
+            if (self->codexTab == 0) self->usageHover(mx, my);
+        }
+        if (self->page == 6) self->antigravityPageHover(GET_X_LPARAM(lp) * 96.f / self->dpi, GET_Y_LPARAM(lp) * 96.f / self->dpi);
         break;
     case WM_LBUTTONUP:
-        if (self->page == 4) { SetFocus(w); self->usageClick(GET_X_LPARAM(lp) * 96.f / self->dpi, GET_Y_LPARAM(lp) * 96.f / self->dpi); }
+        if (self->page == 4) {
+            SetFocus(w);
+            float mx = GET_X_LPARAM(lp) * 96.f / self->dpi, my = GET_Y_LPARAM(lp) * 96.f / self->dpi;
+            if (!self->codexHeaderClick(mx, my) && self->codexTab == 0) self->usageClick(mx, my);
+        }
+        if (self->page == 6) { SetFocus(w); self->antigravityPageClick(GET_X_LPARAM(lp) * 96.f / self->dpi, GET_Y_LPARAM(lp) * 96.f / self->dpi); }
         break;
     case WM_KEYDOWN:
         if (self->page == 4 && (wp == VK_UP || wp == VK_DOWN || wp == VK_RETURN)) {
@@ -1755,6 +1887,9 @@ LRESULT CALLBACK SettingsWindow::contentProcedure(HWND w, UINT msg, WPARAM wp, L
             InvalidateRect(w, nullptr, FALSE);
         } else if (reinterpret_cast<HWND>(lp) == self->iconOpacitySlider) {
             self->draft.iconOpacity = int(SendMessageW(self->iconOpacitySlider, TBM_GETPOS, 0, 0));
+            InvalidateRect(w, nullptr, FALSE);
+        } else if (reinterpret_cast<HWND>(lp) == self->antigravityScale) {
+            self->draft.antigravityScale = SendMessageW(self->antigravityScale, TBM_GETPOS, 0, 0) / 100.;
             InvalidateRect(w, nullptr, FALSE);
         }
         return 0;
@@ -1881,6 +2016,7 @@ LRESULT CALLBACK SettingsWindow::procedure(HWND w, UINT msg, WPARAM wp, LPARAM l
     case WM_TIMER:
         if(self->page==5){auto now=GetTickCount64();auto previous=reinterpret_cast<ULONG_PTR>(GetPropW(w,L"HubPaintTick"));if(now-previous>=1000){SetPropW(w,L"HubPaintTick",reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(now)));InvalidateRect(self->content,nullptr,FALSE);}}
         self->pollUsageScan();
+        self->pollAntigravityUsageScan();
         if (self->tokenDone) self->finishPlatformToken();
         self->pollUpdate();
         if (self->previewStart >= 0) {
@@ -1901,6 +2037,7 @@ LRESULT CALLBACK SettingsWindow::procedure(HWND w, UINT msg, WPARAM wp, LPARAM l
         return 0;
     case WM_CLOSE:
         self->usageCancel = true;
+        self->agyUsageCancel = true;
         if (self->quotaPopup && self->quotaPopup->window) ShowWindow(self->quotaPopup->window, SW_HIDE);
         self->tokenStop = true;
         self->updateCancel = true;

@@ -38,6 +38,7 @@ constexpr char VersionUtf8[] = "0.4.5";
 constexpr UINT StateMessage = WM_APP + 1, SettingsMessage = WM_APP + 2, RebuildMessage = WM_APP + 3;
 constexpr UINT DeepSeekMessage = WM_APP + 5;
 constexpr UINT TaskbarMessage = WM_APP + 6;
+constexpr UINT AntigravityMessage = WM_APP + 7;
 std::wstring wide(const std::string &s);
 std::string utf8(const std::wstring &s);
 fs::path executable();
@@ -82,6 +83,12 @@ struct Settings {
     bool deepSeekAlwaysShow = false;
     bool deepSeekShowBadge = true;
     bool deepSeekFlash = true; // Briefly flash the widget when its numbers animate.
+    bool antigravityEnabled = true; // Automatic follow mode; idle until Antigravity runs.
+    bool antigravityAlwaysShow = false;
+    std::string antigravityStyle = "rows"; // Default Style A.
+    double antigravityScale = 1.0;
+    int antigravityInterval = 300; // Default 5 minutes.
+    std::wstring antigravityPath;
     bool avoidIcons = true;
     int deepSeekInterval = 60;
     std::optional<bool> showHour, showWeek; // Unset follows the account's default.

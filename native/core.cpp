@@ -152,6 +152,22 @@ Settings Settings::fromJson(const json &j) {
     s.deepSeekAlwaysShow = boolean(j, "DeepSeekShowWhenStopped", false);
     s.deepSeekShowBadge = boolean(j, "DeepSeekShowBadge", true);
     s.deepSeekFlash = boolean(j, "DeepSeekFlash", true);
+    s.antigravityEnabled = boolean(j, "AntigravityEnabled", true);
+    s.antigravityAlwaysShow = boolean(j, "AntigravityShowWhenStopped", false);
+    s.antigravityStyle = string("AntigravityStyle", "rows");
+    if (s.antigravityStyle != "rows" && s.antigravityStyle != "rings" && s.antigravityStyle != "quad" &&
+        s.antigravityStyle != "pills" && s.antigravityStyle != "matrix")
+        s.antigravityStyle = "rows";
+    if (j.contains("AntigravityScale") && j["AntigravityScale"].is_number()) {
+        double v = j["AntigravityScale"];
+        s.antigravityScale = std::isfinite(v) ? std::clamp(v, .6, 1.4) : 1.0;
+    }
+    if (j.contains("AntigravityRefreshSeconds") && j["AntigravityRefreshSeconds"].is_number_integer()) {
+        auto interval = j["AntigravityRefreshSeconds"].get<int64_t>();
+        if (interval == 60 || interval == 120 || interval == 300 || interval == 600)
+            s.antigravityInterval = int(interval);
+    }
+    s.antigravityPath = wide(string("AntigravityPath", ""));
     s.avoidIcons = boolean(j, "AvoidTaskbarIcons", true);
     if (j.contains("DeepSeekRefreshSeconds") && j["DeepSeekRefreshSeconds"].is_number_integer()) {
         auto interval = j["DeepSeekRefreshSeconds"].get<int64_t>();
@@ -202,6 +218,12 @@ json Settings::toJson() const {
     j["DeepSeekShowWhenStopped"] = deepSeekAlwaysShow;
     j["DeepSeekShowBadge"] = deepSeekShowBadge;
     j["DeepSeekFlash"] = deepSeekFlash;
+    j["AntigravityEnabled"] = antigravityEnabled;
+    j["AntigravityShowWhenStopped"] = antigravityAlwaysShow;
+    j["AntigravityStyle"] = antigravityStyle;
+    j["AntigravityScale"] = antigravityScale;
+    j["AntigravityRefreshSeconds"] = antigravityInterval;
+    j["AntigravityPath"] = antigravityPath.empty() ? json(nullptr) : json(utf8(antigravityPath));
     j["AvoidTaskbarIcons"] = avoidIcons;
     j["DeepSeekRefreshSeconds"] = deepSeekInterval;
     j["ShowHourQuota"] = showHour ? json(*showHour) : json(nullptr);

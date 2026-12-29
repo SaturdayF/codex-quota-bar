@@ -52,9 +52,15 @@ Overlay::Overlay(Application *a, const Monitor &m, const Settings &s, const Stat
     // A desktop TOPMOST popup can still be covered when the shell raises its
     // taskbar for Quick Settings. A child follows the taskbar's shell band.
     host = app->taskbarProbe(m.handle);
+    const wchar_t *widgetTitle = kind == WidgetKind::DeepSeek      ? L"DeepSeekHarness"
+                                 : kind == WidgetKind::Antigravity ? L"Antigravity Quota"
+                                                                   : L"Codex Quota Bar";
+    const wchar_t *detailTitle = kind == WidgetKind::DeepSeek      ? L"DeepSeekHarness 详情"
+                                 : kind == WidgetKind::Antigravity ? L"Antigravity 详情"
+                                                                   : L"额度详情";
     window = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW |
                                  (host ? 0 : WS_EX_TOPMOST),
-                             L"CodexQuotaBar.Native.Widget", kind == WidgetKind::DeepSeek ? L"DeepSeekHarness" : L"Codex Quota Bar", host ? WS_CHILD : WS_POPUP,
+                             L"CodexQuotaBar.Native.Widget", widgetTitle, host ? WS_CHILD : WS_POPUP,
                              0, 0, 1, 1, host ? host : app->controller, nullptr,
                              GetModuleHandleW(nullptr), this);
     HWND rejectedHost = nullptr;
@@ -63,14 +69,14 @@ Overlay::Overlay(Application *a, const Monitor &m, const Settings &s, const Stat
         SetPropW(app->controller, L"QuotaEmbedError", reinterpret_cast<HANDLE>(static_cast<INT_PTR>(GetLastError())));
         host = nullptr;
         window = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                                 L"CodexQuotaBar.Native.Widget", kind == WidgetKind::DeepSeek ? L"DeepSeekHarness" : L"Codex Quota Bar", WS_POPUP,
+                                 L"CodexQuotaBar.Native.Widget", widgetTitle, WS_POPUP,
                                  0, 0, 1, 1, app->controller, nullptr, GetModuleHandleW(nullptr), this);
     }
     if (!window)
         throw std::runtime_error("Cannot create quota widget");
     if (rejectedHost) SetPropW(window, L"QuotaRejectedHost", rejectedHost);
     details = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                              L"CodexQuotaBar.Native.Details", kind == WidgetKind::DeepSeek ? L"DeepSeekHarness 详情" : L"额度详情", WS_POPUP, 0, 0, 1, 1, app->controller,
+                              L"CodexQuotaBar.Native.Details", detailTitle, WS_POPUP, 0, 0, 1, 1, app->controller,
                               nullptr, GetModuleHandleW(nullptr), this);
     update(initial);
     position(true);
@@ -100,14 +106,16 @@ void Overlay::measure(bool reset) {
     if (auto barWindow = host ? host : app->taskbarProbe(monitor.handle); barWindow && GetWindowRect(barWindow, &bounds))
         bar = bounds;
     int available = bar ? bar->bottom - bar->top : int(40 * monitor.dpi / 96.);
-    layout = kind == WidgetKind::DeepSeek ? deepSeekLayout(app->deepseek, settings, monitor.dpi, available)
-                                         : widgetLayout(settings, settings.visibility(state.q), monitor.dpi, available);
+    layout = kind == WidgetKind::DeepSeek      ? deepSeekLayout(app->deepseek, settings, monitor.dpi, available)
+             : kind == WidgetKind::Antigravity ? antigravityLayout(app->antigravity, settings, monitor.dpi, available)
+                                               : widgetLayout(settings, settings.visibility(state.q), monitor.dpi, available);
     if (reset || !placed) {
         x = monitor.bounds.left + 16 * monitor.dpi / 96;
-        if (kind == WidgetKind::DeepSeek)
+        if (kind == WidgetKind::DeepSeek || kind == WidgetKind::Antigravity) {
             for (auto &other : app->overlays)
-                if (other->kind == WidgetKind::Codex && other->monitor.handle == monitor.handle)
-                    x = other->x + other->layout.width + 12 * monitor.dpi / 96;
+                if (other.get() != this && other->monitor.handle == monitor.handle)
+                    x = std::max(x, other->x + other->layout.width + 12 * monitor.dpi / 96);
+        }
     }
     x = std::clamp(x, int(monitor.bounds.left),
                    std::max(int(monitor.bounds.left), int(monitor.bounds.right) - layout.width));
@@ -294,6 +302,8 @@ void Overlay::render() {
                          ? std::sin(3.14159265f * float(now - flashStart) / 400.f)
                          : 0.f;
         paintDeepSeek(image, app->deepseek, settings, hover, &roll);
+    } else if (kind == WidgetKind::Antigravity) {
+        paintAntigravity(image, app->antigravity, settings, hover);
     } else {
         paintWidget(image, layout, state, settings, hover, animation.progress(true, now),
                     animation.progress(false, now));
@@ -322,6 +332,9 @@ void Overlay::hideDetails() {
     codexCard.todayTokens = {};
     codexCard.openMenu = 0;
     codexCard.hoveredOption = -1;
+    agyCard.todayTokens = {};
+    agyCard.hoveredDay = -1;
+    agyCard.hoveredButton = 0;
     detailFrost.reset();
     detailImage.reset();
     chartHover = -1;
@@ -340,10 +353,14 @@ void Overlay::showDetails(const fs::path &capture) {
         showDeepSeekDetails(capture);
         return;
     }
+    if (kind == WidgetKind::Antigravity) {
+        showAntigravityDetails(capture);
+        return;
+    }
     bool opening = !IsWindowVisible(details);
     if (opening) codexCard.todayTokens = {};
     float d = monitor.dpi / 96.f;
-    int width = int(440 * d), height = int(quotaCardHeight(state, settings,
+    int width = int(464 * d), height = int(quotaCardHeight(state, settings,
         int((monitor.work.bottom - monitor.work.top) / d) - 24, codexCard.history) * d);
     width = std::min(width, int(monitor.work.right - monitor.work.left));
     int left =
@@ -412,7 +429,7 @@ void Overlay::tick(const POINT *simulatedPointer) {
         }
         if (on && !dragging && now - hoverStart >= 225 && !IsWindowVisible(details))
             showDetails();
-    } else if (hover && now - lastInside >= (kind == WidgetKind::Codex ? QuotaHoverGraceMs : 180)) {
+    } else if (hover && now - lastInside >= ((kind == WidgetKind::Codex || kind == WidgetKind::Antigravity) ? QuotaHoverGraceMs : 180)) {
         hover = false;
         hideDetails();
         render();
@@ -473,7 +490,7 @@ LRESULT CALLBACK Overlay::procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         self->hover = false;
         self->render();
         PostMessageW(self->app->controller, SettingsMessage, reinterpret_cast<WPARAM>(self->monitor.handle),
-                     self->kind == WidgetKind::DeepSeek ? 3 : 0);
+                     self->kind == WidgetKind::DeepSeek ? 3 : self->kind == WidgetKind::Antigravity ? 6 : 0);
         return 0;
     case WM_DPICHANGED:
         self->monitor.dpi = HIWORD(wp);
@@ -503,7 +520,7 @@ LRESULT CALLBACK Overlay::detailProcedure(HWND w, UINT msg, WPARAM wp, LPARAM lp
             if (hit.action == 5) { self->hideDetails(); self->hover = false; }
             else if (hit.action == 3) {
                 self->hideDetails();
-                PostMessageW(self->app->controller, SettingsMessage, reinterpret_cast<WPARAM>(self->monitor.handle), 4);
+                PostMessageW(self->app->controller, SettingsMessage, reinterpret_cast<WPARAM>(self->monitor.handle), 40);
             } else { quotaCardAction(self->codexCard, hit); self->showDetails(); }
             return 0;
         }
@@ -517,6 +534,48 @@ LRESULT CALLBACK Overlay::detailProcedure(HWND w, UINT msg, WPARAM wp, LPARAM lp
     if (self && self->kind == WidgetKind::Codex && msg == WM_MOUSEWHEEL) {
         quotaCardScroll(self->codexCard,GET_WHEEL_DELTA_WPARAM(wp)<0?1:-1);
         self->showDetails(); return 0;
+    }
+    if (self && self->kind == WidgetKind::Antigravity && msg == WM_TIMER && wp == 1) {
+        if (IsWindowVisible(w)) {
+            self->showAntigravityDetails();
+            if (!self->agyCard.todayTokens.running(GetTickCount64())) KillTimer(w, 1);
+        } else {
+            KillTimer(w, 1);
+        }
+        return 0;
+    }
+    if (self && self->kind == WidgetKind::Antigravity && msg == WM_LBUTTONUP) {
+        float d = self->monitor.dpi / 96.f;
+        float mx = GET_X_LPARAM(lp) / d, my = GET_Y_LPARAM(lp) / d;
+        for (const auto &hit : self->agyCard.hits) {
+            if (hit.rect.Contains(mx, my)) {
+                if (hit.action == 1) {
+                    self->hideDetails();
+                    self->hover = false;
+                } else if (hit.action == 2) {
+                    self->agyCard.weeklyHistory = (hit.value != 0);
+                    self->showAntigravityDetails();
+                } else if (hit.action == 3) {
+                    self->hideDetails();
+                    self->hover = false;
+                    PostMessageW(self->app->controller, SettingsMessage,
+                                 reinterpret_cast<WPARAM>(self->monitor.handle), 60);
+                }
+                return 0;
+            }
+        }
+    }
+    if (self && self->kind == WidgetKind::Antigravity && (msg == WM_MOUSEMOVE || msg == WM_MOUSELEAVE)) {
+        float d = self->monitor.dpi / 96.f;
+        if (msg == WM_MOUSEMOVE) {
+            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, w, 0};
+            TrackMouseEvent(&track);
+        }
+        if (antigravityCardHover(self->agyCard, msg == WM_MOUSELEAVE ? -1.f : GET_X_LPARAM(lp) / d,
+                                 msg == WM_MOUSELEAVE ? -1.f : GET_Y_LPARAM(lp) / d)) {
+            self->showAntigravityDetails();
+        }
+        return 0;
     }
     if (self && msg == WM_ERASEBKGND) return 1;
     if (self && msg == WM_PAINT) {
@@ -601,6 +660,8 @@ Application::Application(bool previewMode, bool test) : preview(previewMode), te
     if (!testing && !preview) {
         try { quotaHistory.load(dataDirectory() / L"codex-quota-history.json"); } catch (...) {}
         try {auto archive=dataDirectory()/L"codex-restored-data.csv";if(fs::exists(archive))mergeQuotaHistory(quotaHistory,readAnalyticsCsv(archive).history);}catch(...){}
+        try { antigravityHistory.load(dataDirectory() / L"antigravity-quota-history.json"); } catch (...) {}
+        try { auto agyArchive = dataDirectory() / L"antigravity-restored-data.csv"; if (fs::exists(agyArchive)) mergeQuotaHistory(antigravityHistory, readAnalyticsCsv(agyArchive).history); } catch (...) {}
     }
     registerClass(L"CodexQuotaBar.Native.Controller", procedure);
     controller = CreateWindowExW(WS_EX_TOOLWINDOW, L"CodexQuotaBar.Native.Controller",
@@ -627,25 +688,32 @@ Application::Application(bool previewMode, bool test) : preview(previewMode), te
     } else if (!testing) {
         worker = std::thread(&Application::runWorker, this);
         deepSeekWorker = std::thread(&Application::runDeepSeekWorker, this);
+        antigravityWorker = std::thread(&Application::runAntigravityWorker, this);
         taskbarWorker = std::thread(&Application::runTaskbarWorker, this);
     }
 }
 Application::~Application() {
     popupUsageCancel = true;
     if (popupUsageTask.valid()) popupUsageTask.wait();
+    antigravityPopupUsageCancel = true;
+    if (antigravityPopupUsageTask.valid()) antigravityPopupUsageTask.wait();
     hub.stop();
     removeTrayIcon();
     stopping = true;
     *deepSeekSessionStop = true;
+    *antigravitySessionStop = true;
     wake.notify_all();
     if (worker.joinable())
         worker.join();
     if (deepSeekWorker.joinable())
         deepSeekWorker.join();
+    if (antigravityWorker.joinable())
+        antigravityWorker.join();
     if (taskbarWorker.joinable())
         taskbarWorker.join();
     settingsWindow.reset();
     flushQuotaHistory(true);
+    flushAntigravityHistory(true);
     overlays.clear();
     if (quitEvent)
         CloseHandle(quitEvent);
@@ -655,6 +723,8 @@ Application::~Application() {
             delete reinterpret_cast<State *>(msg.lParam);
         while (PeekMessageW(&msg, controller, DeepSeekMessage, DeepSeekMessage, PM_REMOVE))
             delete reinterpret_cast<DeepSeekUpdate *>(msg.lParam);
+        while (PeekMessageW(&msg, controller, AntigravityMessage, AntigravityMessage, PM_REMOVE))
+            delete reinterpret_cast<AntigravityUpdate *>(msg.lParam);
         while (PeekMessageW(&msg, controller, TaskbarMessage, TaskbarMessage, PM_REMOVE))
             delete reinterpret_cast<TaskbarUpdate *>(msg.lParam);
         DestroyWindow(controller);
@@ -664,6 +734,7 @@ void Application::stop() {
     removeTrayIcon();
     stopping = true;
     *deepSeekSessionStop = true;
+    *antigravitySessionStop = true;
     wake.notify_all();
     PostQuitMessage(0);
 }
@@ -720,6 +791,7 @@ void Application::refresh() {
         std::lock_guard<std::mutex> guard(mutex);
         refreshRequested = true;
         deepSeekRefreshRequested = true;
+        antigravityRefreshRequested = true;
     }
     wake.notify_all();
 }
@@ -728,20 +800,24 @@ void Application::saved(const Settings &value) {
         std::lock_guard<std::mutex> guard(mutex);
         settings = value;
         *deepSeekSessionStop = true;
+        *antigravitySessionStop = true;
         generation++;
         refreshRequested = true;
         deepSeekRefreshRequested = true;
+        antigravityRefreshRequested = true;
     }
     wake.notify_all();
     state.interval = value.interval;
     taskbarSpaces.clear();
     deepseek = DeepSeekState{};
+    antigravity = AntigravityState{};
     if (!testing) {
         std::error_code ec;
         auto stamp = fs::last_write_time(dataDirectory() / L"settings.json", ec);
         if (!ec) settingsWrite = stamp;
     }
     checkHarness(true);
+    checkAntigravity(true);
 }
 void Application::checkSettingsFile() {
     if (testing)
@@ -774,6 +850,8 @@ void Application::rebuild() {
             overlays.push_back(std::make_unique<Overlay>(this, m, settings, state));
         if (harnessActive)
             overlays.push_back(std::make_unique<Overlay>(this, m, settings, state, WidgetKind::DeepSeek));
+        if (antigravityActive)
+            overlays.push_back(std::make_unique<Overlay>(this, m, settings, state, WidgetKind::Antigravity));
     }
     for (auto &overlay : overlays)
         for (auto &p : widgetPositions)
@@ -1069,6 +1147,11 @@ LRESULT CALLBACK Application::procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) 
         if (!self->stopping) self->applyDeepSeek(*update);
         return 0;
     }
+    case AntigravityMessage: {
+        std::unique_ptr<AntigravityUpdate> update(reinterpret_cast<AntigravityUpdate *>(lp));
+        if (!self->stopping) self->applyAntigravity(*update);
+        return 0;
+    }
     case WM_APP + 10:
         if (self->settingsWindow && self->settingsWindow->closing)
             self->settingsWindow.reset();
@@ -1081,7 +1164,17 @@ LRESULT CALLBACK Application::procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) 
     }
     case SettingsMessage:
         self->showSettings(reinterpret_cast<HMONITOR>(wp));
-        if ((lp == 3 || lp == 4) && self->settingsWindow) self->settingsWindow->selectPage(int(lp));
+        if (self->settingsWindow) {
+            if (lp == 40) {
+                self->settingsWindow->codexTab = 0;
+                self->settingsWindow->selectPage(4);
+            } else if (lp == 60) {
+                self->settingsWindow->antigravityTab = 0;
+                self->settingsWindow->selectPage(6);
+            } else if (lp == 0 || lp == 3 || lp == 4 || lp == 6) {
+                self->settingsWindow->selectPage(int(lp));
+            }
+        }
         return 0;
     case RebuildMessage:
         self->rebuild();
@@ -1098,11 +1191,16 @@ LRESULT CALLBACK Application::procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) 
             return 0;
         }
         self->pollPopupUsage();
-        for (const auto &overlay : self->overlays)
-            if (overlay->kind == WidgetKind::Codex && IsWindowVisible(overlay->details)) { self->refreshPopupUsage(); break; }
+        self->pollAntigravityPopupUsage();
+        for (const auto &overlay : self->overlays) {
+            if (overlay->kind == WidgetKind::Codex && IsWindowVisible(overlay->details)) self->refreshPopupUsage();
+            if (overlay->kind == WidgetKind::Antigravity && IsWindowVisible(overlay->details)) self->refreshAntigravityPopupUsage();
+        }
         self->checkSettingsFile();
         self->flushQuotaHistory();
+        self->flushAntigravityHistory();
         self->checkHarness();
+        self->checkAntigravity();
         self->checkTaskbars();
         return 0;
     case WM_DISPLAYCHANGE:

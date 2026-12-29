@@ -10,6 +10,7 @@ __pycache__/
 auth.json
 .env
 harness_tmp/
+.gemini/
 
 # Local promotional images, videos and design sources
 /local-media/

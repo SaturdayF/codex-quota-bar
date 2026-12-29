@@ -14,7 +14,7 @@ try {
     $signatureFile = Join-Path $output 'build-options.txt'
     $sameOptions = (Test-Path -LiteralPath $signatureFile) -and (Get-Content -LiteralPath $signatureFile -Raw).Trim() -eq $signature
     $headers = @(Get-ChildItem -LiteralPath . -Filter '*.hpp' -File) + @(Get-Item -LiteralPath 'vendor/json.hpp')
-    foreach ($source in @('core.cpp','hub.cpp','hub_ui.cpp','hub_tests.cpp','shared_usage.cpp','shared_usage_ui.cpp','shared_usage_tests.cpp','analytics.cpp','analytics_csv.cpp','analytics_ui.cpp','analytics_tests.cpp','uninstall.cpp','update.cpp','update_ui_tests.cpp','taskbar.cpp','deepseek.cpp','deepseek_ui.cpp','deepseek_tests.cpp','browser_token.cpp','drawing.cpp','app.cpp','settings.cpp','platform_login.cpp','tests.cpp','glass_tests.cpp','main.cpp')) {
+    foreach ($source in @('core.cpp','hub.cpp','hub_ui.cpp','hub_tests.cpp','shared_usage.cpp','shared_usage_ui.cpp','shared_usage_tests.cpp','analytics.cpp','analytics_csv.cpp','analytics_ui.cpp','analytics_tests.cpp','uninstall.cpp','update.cpp','update_ui_tests.cpp','taskbar.cpp','deepseek.cpp','deepseek_ui.cpp','deepseek_tests.cpp','antigravity.cpp','antigravity_usage.cpp','antigravity_ui.cpp','antigravity_tests.cpp','browser_token.cpp','drawing.cpp','app.cpp','settings.cpp','platform_login.cpp','tests.cpp','glass_tests.cpp','main.cpp')) {
         $object = Join-Path $output ($source + '.o')
         $needsBuild = -not $sameOptions -or -not (Test-Path -LiteralPath $object)
         if (-not $needsBuild) {
