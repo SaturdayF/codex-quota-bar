@@ -16,6 +16,60 @@ HMONITOR fullscreenMonitorForWindow(HWND window);
 Layout deepSeekLayout(const DeepSeekState &state, const Settings &settings, int dpi, int available);
 Layout antigravityLayout(const AntigravityState &state, const Settings &settings, int dpi, int available);
 void paintAntigravity(Surface &image, const AntigravityState &state, const Settings &settings, bool hover);
+
+// 方案二：Antigravity 双组看板浮窗状态与交互区域
+struct AntigravityCardView {
+    bool weeklyHistory = false; // false = 5 小时窗口, true = 每周窗口
+    int hoveredDay = -1;
+    int hoveredButton = 0;
+    TokenRoll todayTokens;
+    std::vector<AnalyticsHit> hits;
+};
+
+struct AntigravityGroupRow {
+    std::string key;
+    std::wstring title, subtitle;
+    UsageTotal total;
+    int64_t geminiTokens = 0, thirdPartyTokens = 0;
+    int subagents = 0;
+};
+
+struct AntigravityPlotBin {
+    int64_t at = 0;
+    std::wstring label;
+    UsageTotal total;
+    int64_t geminiTokens = 0, thirdPartyTokens = 0;
+};
+
+// 方案二：Antigravity 合一设置页「用量统计」视图状态
+struct AntigravityUsageView {
+    int days = 7;        // 7 或 30 天
+    int group = 0;       // 0 = 按项目（默认）, 1 = 按模型, 2 = 按会话
+    int hoveredBin = -1; // 趋势图悬停桶索引
+    int hoveredAction = 0;
+    int groupPage = 0;
+    int64_t selectedDay = 0;
+    bool hourly = false;
+    bool dirty = true;
+    std::string project;
+    UsageTotal total;
+    int64_t geminiTokens = 0, thirdPartyTokens = 0;
+    std::array<int64_t, 4> familyTokens{}; // Carbon, Neon, Claude&GPT, Hydrogen/其他
+    int totalSubagents = 0;
+    std::map<int64_t, int64_t> heat;
+    int64_t coverageStart = 0;
+    std::vector<AntigravityPlotBin> bins;
+    std::vector<AntigravityGroupRow> groups;
+    std::vector<AnalyticsHit> hits;
+    void prepare(const UsageReport &report);
+};
+
+int antigravityUsagePageHeight(const AntigravityUsageView &view, const UsageReport &report);
+bool antigravityCardHover(AntigravityCardView &view, float x, float y);
+void paintAntigravityCard(Graphics &g, float width, float height, const AntigravityState &state,
+                          const Settings &settings, const QuotaHistory &history, AntigravityCardView &view,
+                          bool simulated, const UsageReport *usage = nullptr, int64_t frameTime = -1,
+                          bool animate = true);
 std::optional<int64_t> deepSeekPrimaryBalance(const DeepSeekState &state);
 // Downward slide transition for the widget's balance and spend numbers: the old
 // value fades out moving down while the new value fades in from above.
@@ -39,6 +93,7 @@ struct Overlay {
     WidgetKind kind = WidgetKind::Codex;
     int detailPage = 0;
     QuotaCardView codexCard;
+    AntigravityCardView agyCard;
     // DeepSeek hourly-chart hit testing, filled while the details card renders.
     int chartHover = -1;
     bool chartVisible = false;
@@ -120,6 +175,17 @@ struct Application {
     void flushQuotaHistory(bool final = false);
     DeepSeekState deepseek;
     AntigravityState antigravity;
+    UsageReport antigravityPopupUsage;
+    std::future<UsageReport> antigravityPopupUsageTask;
+    std::atomic<bool> antigravityPopupUsageCancel{false};
+    ULONGLONG antigravityPopupUsageNextScan = 0;
+    void refreshAntigravityPopupUsage();
+    void pollAntigravityPopupUsage();
+    QuotaHistory antigravityHistory;
+    std::future<void> antigravityHistoryWrite;
+    ULONGLONG antigravityHistorySaveAt = 0;
+    bool antigravityHistorySaveError = false;
+    void flushAntigravityHistory(bool final = false);
     std::vector<std::unique_ptr<Overlay>> overlays;
     std::unique_ptr<SettingsWindow> settingsWindow;
     std::thread worker;
@@ -240,6 +306,24 @@ struct SettingsWindow {
     void usageCommand(int id);
     void usageClick(float x, float y);
     void usageHover(float x, float y);
+    int codexTab = 0; // 0 = 用量统计, 1 = 组件与外观（原外观页合并）
+    int codexHoveredTab = 0;
+    std::vector<AnalyticsHit> codexTabHits;
+    void drawCodexHeaderTabs(Graphics &g, const GlassPalette &colors);
+    bool codexHeaderClick(float x, float y);
+    bool codexHeaderHover(float x, float y);
+    int antigravityTab = 0; // 0 = 用量统计, 1 = 组件与 CLI 设置
+    UsageReport agyUsageReport;
+    AntigravityUsageView agyUsageView;
+    std::future<UsageReport> agyUsageTask;
+    std::atomic<bool> agyUsageCancel{false};
+    ULONGLONG agyUsageNextScan = 0;
+    std::vector<AnalyticsHit> agyTabHits;
+    void startAntigravityUsageScan();
+    void pollAntigravityUsageScan();
+    void drawAntigravityPage(Graphics &g, const GlassPalette &colors);
+    void antigravityPageClick(float x, float y);
+    void antigravityPageHover(float x, float y);
     std::optional<UpdateRelease> updateOffer;
     void beginUpdateCheck();
     void refreshUpdateButton();

@@ -620,7 +620,7 @@ static int runUiTests(const fs::path &dir, bool liveGlass) {
         settings.draw(image.dc, true);
         GdiFlush();
         std::vector<BYTE> pixels;
-        for (int y = settings.px(418); y < settings.px(480); ++y)
+        for (int y = settings.px(484); y < settings.px(546); ++y)
             pixels.insert(pixels.end(), image.pixels + y * image.width * 4,
                           image.pixels + (y + 1) * image.width * 4);
         return pixels;

@@ -332,6 +332,9 @@ void Overlay::hideDetails() {
     codexCard.todayTokens = {};
     codexCard.openMenu = 0;
     codexCard.hoveredOption = -1;
+    agyCard.todayTokens = {};
+    agyCard.hoveredDay = -1;
+    agyCard.hoveredButton = 0;
     detailFrost.reset();
     detailImage.reset();
     chartHover = -1;
@@ -357,7 +360,7 @@ void Overlay::showDetails(const fs::path &capture) {
     bool opening = !IsWindowVisible(details);
     if (opening) codexCard.todayTokens = {};
     float d = monitor.dpi / 96.f;
-    int width = int(440 * d), height = int(quotaCardHeight(state, settings,
+    int width = int(464 * d), height = int(quotaCardHeight(state, settings,
         int((monitor.work.bottom - monitor.work.top) / d) - 24, codexCard.history) * d);
     width = std::min(width, int(monitor.work.right - monitor.work.left));
     int left =
@@ -426,7 +429,7 @@ void Overlay::tick(const POINT *simulatedPointer) {
         }
         if (on && !dragging && now - hoverStart >= 225 && !IsWindowVisible(details))
             showDetails();
-    } else if (hover && now - lastInside >= (kind == WidgetKind::Codex ? QuotaHoverGraceMs : 180)) {
+    } else if (hover && now - lastInside >= ((kind == WidgetKind::Codex || kind == WidgetKind::Antigravity) ? QuotaHoverGraceMs : 180)) {
         hover = false;
         hideDetails();
         render();
@@ -517,7 +520,7 @@ LRESULT CALLBACK Overlay::detailProcedure(HWND w, UINT msg, WPARAM wp, LPARAM lp
             if (hit.action == 5) { self->hideDetails(); self->hover = false; }
             else if (hit.action == 3) {
                 self->hideDetails();
-                PostMessageW(self->app->controller, SettingsMessage, reinterpret_cast<WPARAM>(self->monitor.handle), 4);
+                PostMessageW(self->app->controller, SettingsMessage, reinterpret_cast<WPARAM>(self->monitor.handle), 40);
             } else { quotaCardAction(self->codexCard, hit); self->showDetails(); }
             return 0;
         }
@@ -531,6 +534,48 @@ LRESULT CALLBACK Overlay::detailProcedure(HWND w, UINT msg, WPARAM wp, LPARAM lp
     if (self && self->kind == WidgetKind::Codex && msg == WM_MOUSEWHEEL) {
         quotaCardScroll(self->codexCard,GET_WHEEL_DELTA_WPARAM(wp)<0?1:-1);
         self->showDetails(); return 0;
+    }
+    if (self && self->kind == WidgetKind::Antigravity && msg == WM_TIMER && wp == 1) {
+        if (IsWindowVisible(w)) {
+            self->showAntigravityDetails();
+            if (!self->agyCard.todayTokens.running(GetTickCount64())) KillTimer(w, 1);
+        } else {
+            KillTimer(w, 1);
+        }
+        return 0;
+    }
+    if (self && self->kind == WidgetKind::Antigravity && msg == WM_LBUTTONUP) {
+        float d = self->monitor.dpi / 96.f;
+        float mx = GET_X_LPARAM(lp) / d, my = GET_Y_LPARAM(lp) / d;
+        for (const auto &hit : self->agyCard.hits) {
+            if (hit.rect.Contains(mx, my)) {
+                if (hit.action == 1) {
+                    self->hideDetails();
+                    self->hover = false;
+                } else if (hit.action == 2) {
+                    self->agyCard.weeklyHistory = (hit.value != 0);
+                    self->showAntigravityDetails();
+                } else if (hit.action == 3) {
+                    self->hideDetails();
+                    self->hover = false;
+                    PostMessageW(self->app->controller, SettingsMessage,
+                                 reinterpret_cast<WPARAM>(self->monitor.handle), 60);
+                }
+                return 0;
+            }
+        }
+    }
+    if (self && self->kind == WidgetKind::Antigravity && (msg == WM_MOUSEMOVE || msg == WM_MOUSELEAVE)) {
+        float d = self->monitor.dpi / 96.f;
+        if (msg == WM_MOUSEMOVE) {
+            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, w, 0};
+            TrackMouseEvent(&track);
+        }
+        if (antigravityCardHover(self->agyCard, msg == WM_MOUSELEAVE ? -1.f : GET_X_LPARAM(lp) / d,
+                                 msg == WM_MOUSELEAVE ? -1.f : GET_Y_LPARAM(lp) / d)) {
+            self->showAntigravityDetails();
+        }
+        return 0;
     }
     if (self && msg == WM_ERASEBKGND) return 1;
     if (self && msg == WM_PAINT) {
@@ -615,6 +660,8 @@ Application::Application(bool previewMode, bool test) : preview(previewMode), te
     if (!testing && !preview) {
         try { quotaHistory.load(dataDirectory() / L"codex-quota-history.json"); } catch (...) {}
         try {auto archive=dataDirectory()/L"codex-restored-data.csv";if(fs::exists(archive))mergeQuotaHistory(quotaHistory,readAnalyticsCsv(archive).history);}catch(...){}
+        try { antigravityHistory.load(dataDirectory() / L"antigravity-quota-history.json"); } catch (...) {}
+        try { auto agyArchive = dataDirectory() / L"antigravity-restored-data.csv"; if (fs::exists(agyArchive)) mergeQuotaHistory(antigravityHistory, readAnalyticsCsv(agyArchive).history); } catch (...) {}
     }
     registerClass(L"CodexQuotaBar.Native.Controller", procedure);
     controller = CreateWindowExW(WS_EX_TOOLWINDOW, L"CodexQuotaBar.Native.Controller",
@@ -648,6 +695,8 @@ Application::Application(bool previewMode, bool test) : preview(previewMode), te
 Application::~Application() {
     popupUsageCancel = true;
     if (popupUsageTask.valid()) popupUsageTask.wait();
+    antigravityPopupUsageCancel = true;
+    if (antigravityPopupUsageTask.valid()) antigravityPopupUsageTask.wait();
     hub.stop();
     removeTrayIcon();
     stopping = true;
@@ -664,6 +713,7 @@ Application::~Application() {
         taskbarWorker.join();
     settingsWindow.reset();
     flushQuotaHistory(true);
+    flushAntigravityHistory(true);
     overlays.clear();
     if (quitEvent)
         CloseHandle(quitEvent);
@@ -1114,7 +1164,17 @@ LRESULT CALLBACK Application::procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) 
     }
     case SettingsMessage:
         self->showSettings(reinterpret_cast<HMONITOR>(wp));
-        if ((lp == 3 || lp == 4 || lp == 6) && self->settingsWindow) self->settingsWindow->selectPage(int(lp));
+        if (self->settingsWindow) {
+            if (lp == 40) {
+                self->settingsWindow->codexTab = 0;
+                self->settingsWindow->selectPage(4);
+            } else if (lp == 60) {
+                self->settingsWindow->antigravityTab = 0;
+                self->settingsWindow->selectPage(6);
+            } else if (lp == 0 || lp == 3 || lp == 4 || lp == 6) {
+                self->settingsWindow->selectPage(int(lp));
+            }
+        }
         return 0;
     case RebuildMessage:
         self->rebuild();
@@ -1131,10 +1191,14 @@ LRESULT CALLBACK Application::procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) 
             return 0;
         }
         self->pollPopupUsage();
-        for (const auto &overlay : self->overlays)
-            if (overlay->kind == WidgetKind::Codex && IsWindowVisible(overlay->details)) { self->refreshPopupUsage(); break; }
+        self->pollAntigravityPopupUsage();
+        for (const auto &overlay : self->overlays) {
+            if (overlay->kind == WidgetKind::Codex && IsWindowVisible(overlay->details)) self->refreshPopupUsage();
+            if (overlay->kind == WidgetKind::Antigravity && IsWindowVisible(overlay->details)) self->refreshAntigravityPopupUsage();
+        }
         self->checkSettingsFile();
         self->flushQuotaHistory();
+        self->flushAntigravityHistory();
         self->checkHarness();
         self->checkAntigravity();
         self->checkTaskbars();
